@@ -131,6 +131,10 @@ class GuardTest(unittest.TestCase):
         valid = self.VALID
         self.assert_verdicts([
             {"name": "valid call", "input": valid, "expect": "allow"},
+            {"name": "worktree null", "input": {**valid, "worktree": None}, "expect": "allow"},
+            {"name": "worktree string null", "input": {**valid, "worktree": "null"}, "expect": "allow"},
+            {"name": "cwd null", "input": {**valid, "cwd": None}, "expect": "allow"},
+            {"name": "cwd string null", "input": {**valid, "cwd": "null"}, "expect": "allow"},
             {"name": "async missing", "input": {**valid, "async": None}, "expect": "block"},
             {"name": "async true", "input": {**valid, "async": True}, "expect": "block"},
             {"name": "inherited model", "input": {**valid, "model": "inherit"}, "expect": "block"},

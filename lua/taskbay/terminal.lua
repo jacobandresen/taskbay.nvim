@@ -37,7 +37,10 @@ function M.toggle(resume)
       for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
         if vim.api.nvim_win_get_buf(win) == job.buf then
           if resume and job.exited then return core.task(function() core.start(workspace) end) end
-          if #vim.api.nvim_tabpage_list_wins(0) == 1 then
+          local normal = vim.tbl_filter(function(w)
+            return vim.api.nvim_win_get_config(w).relative == ""
+          end, vim.api.nvim_tabpage_list_wins(0))
+          if #normal <= 1 then
             vim.wo[win].winfixbuf = false
             vim.api.nvim_win_set_buf(win, vim.api.nvim_create_buf(true, false))
           else
@@ -73,7 +76,7 @@ end
 
 -- The exact text to transfer: whole file, whole selected lines, or the precise
 -- character-wise range (a selection may cover part of one line).
-local function transfer_text(source)
+local function transfer_text()
   local first, last_line = vim.fn.line("'<"), vim.fn.line("'>")
   local mode = vim.fn.visualmode()
   -- getregion keeps a multibyte last character whole; '> marks only its first byte.
@@ -107,7 +110,7 @@ function M.send(visual)
   local path = core.real(file):sub(#core.real(root) + 2)
   -- Only selections read the visual marks: for whole-file sends they may be stale or unset.
   local content, label = table.concat(vim.api.nvim_buf_get_lines(source, 0, -1, false), "\n"), ""
-  if visual then content, label = transfer_text(source) end
+  if visual then content, label = transfer_text() end
   if #content > 100000 then
     return vim.notify("Context is larger than 100 KB; send a smaller selection", vim.log.levels.WARN)
   end

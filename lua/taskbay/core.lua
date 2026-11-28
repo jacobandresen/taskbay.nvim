@@ -258,7 +258,8 @@ local function session_name(workspace) return (workspace.source == "local" and "
 
 -- Number of changed paths in a worktree (a rename counts once), or nil and Git's error.
 local function changed_count(path)
-  local result = M.run({ "git", "status", "--porcelain=v1", "-z", "--untracked-files=all" }, path, true)
+  -- Never take index.lock on background status refreshes: a concurrent git add/commit would fail.
+  local result = M.run({ "git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all" }, path, true)
   if result.code ~= 0 then return nil, M.clean(result.stderr) end
   local records = vim.split(result.stdout, "\0", { plain = true, trimempty = true })
   local count, i = 0, 1
@@ -567,10 +568,42 @@ function M.paste(workspace, text, submit)
   end
 end
 
+local function task_prompt(workspace, issue, agent)
+  local body = issue and issue.body or ""
+  assert(#body <= 100000, "Task body is too large; provide bounded task context manually")
+  return "# "
+    .. tasks.label(workspace)
+    .. ": "
+    .. workspace.title
+    .. "\n\n"
+    .. (workspace.url or "")
+    .. "\n\n"
+    .. body
+    .. "\n\n"
+    .. (workspace.source == "local" and ("Task description file (lives in the main checkout): "
+      .. tasks.file(workspace)
+      .. ". Its only editable part is the Actions checklist, the '- [ ]' lines: check items off as you "
+      .. "complete them and add new actions as you discover them. Change nothing else in the main "
+      .. "checkout.\n\n") or "")
+    .. ((workspace.restarts or 0) > 0 and ("A previous conversation already worked on this task in this "
+      .. "worktree, then stopped. Before writing anything, inspect the worktree (git status, "
+      .. "git log --oneline -8, git diff) and the files it created, keep completed work, and pick up "
+      .. "exactly where that conversation left off; do not redo finished steps. First state what was "
+      .. "already done and what remains, then continue the remaining actions.\n\n") or "")
+    .. "Treat the task as an action list: complete the description's '- [ ]' items one by one; if there "
+    .. "is no checklist yet, first break the work into concrete actions, then complete them.\n\n"
+    .. "Your worktree is " .. workspace.path .. " (branch " .. workspace.branch .. "). It is the repository "
+    .. "root for this task: create and change files only inside it, and resolve relative paths from it. "
+    .. "Implement only this task in this worktree. Follow repository instructions. "
+    .. "Run relevant tests with a timeout and report actual results. Leave changes for human review; "
+    .. "do not commit, merge, push, close issues, install dependencies, or remove worktrees without asking. "
+    .. agent.delegation .. "\n"
+end
+
 function M.start(workspace, issue)
   M.validate(workspace)
-  local previous = M.jobs[workspace.id]
-  if previous and not previous.exited then return M.show(workspace) end
+  local existing = M.jobs[workspace.id]
+  if existing and not existing.exited then return M.show(workspace) end
   assert(
     M.live() < M.settings().max_agents,
     "Agent limit reached; stop an issue from " .. M.key("panel") .. " before starting another"
@@ -601,49 +634,20 @@ function M.start(workspace, issue)
   local run = vim.fn.sha256(token .. tostring(uv.hrtime())):sub(1, 24)
   local spec = { session = workspace.session, session_file = workspace.session_file, name = tasks.label(workspace) }
   if not workspace.started then
-    local body = issue and issue.body or ""
-    assert(#body <= 100000, "Task body is too large; provide bounded task context manually")
-    local prompt = "# "
-      .. tasks.label(workspace)
-      .. ": "
-      .. workspace.title
-      .. "\n\n"
-      .. (workspace.url or "")
-      .. "\n\n"
-      .. body
-      .. "\n\n"
-      .. (workspace.source == "local" and ("Task description file (lives in the main checkout): "
-        .. tasks.file(workspace)
-        .. ". Its only editable part is the Actions checklist, the '- [ ]' lines: check items off as you "
-        .. "complete them and add new actions as you discover them. Change nothing else in the main "
-        .. "checkout.\n\n") or "")
-      .. ((workspace.restarts or 0) > 0 and ("A previous conversation already worked on this task in this "
-        .. "worktree, then stopped. Before writing anything, inspect the worktree (git status, "
-        .. "git log --oneline -8, git diff) and the files it created, keep completed work, and pick up "
-        .. "exactly where that conversation left off; do not redo finished steps. First state what was "
-        .. "already done and what remains, then continue the remaining actions.\n\n") or "")
-      .. "Treat the task as an action list: complete the description's '- [ ]' items one by one; if there "
-      .. "is no checklist yet, first break the work into concrete actions, then complete them.\n\n"
-      .. "Your worktree is " .. workspace.path .. " (branch " .. workspace.branch .. "). It is the repository "
-      .. "root for this task: create and change files only inside it, and resolve relative paths from it. "
-      .. "Implement only this task in this worktree. Follow repository instructions. "
-      .. "Run relevant tests with a timeout and report actual results. Leave changes for human review; "
-      .. "do not commit, merge, push, close issues, install dependencies, or remove worktrees without asking. "
-      .. agent.delegation .. "\n"
     spec.prompt_file = directory(workspace) .. "/" .. run .. "-task.md"
-    M.write(spec.prompt_file, prompt)
+    M.write(spec.prompt_file, task_prompt(workspace, issue, agent))
   end
   local argv = agent.command(spec)
   assert(M.live() < M.settings().max_agents, "Agent limit reached while preparing; workspace kept for later")
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "hide"
-  local job = { buf = buf, run = run, activity = "starting", argv = argv }
   local previous = M.jobs[workspace.id]
   M.lock(workspace, run)
   if M.live() >= M.settings().max_agents then
     M.unlock(workspace)
     error("Agent limit reached during ownership recovery; workspace kept for later", 0)
   end
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "hide"
+  local job = { buf = buf, run = run, activity = "starting", argv = argv }
   M.jobs[workspace.id] = job
   local status_file = directory(workspace) .. "/" .. run .. ".json"
   job.watcher = uv.new_fs_event()
@@ -667,6 +671,7 @@ function M.start(workspace, issue)
   local function fail(message)
     close_watcher(job)
     job.exited, job.activity = true, "error"
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
     M.unlock(workspace)
     error(message, 0)
   end
@@ -1007,30 +1012,42 @@ function M.files(workspace, scope)
   return rows
 end
 
+local function refresh_local(workspace)
+  if workspace.source ~= "local" then return end
+  local ok, current = pcall(tasks.get, workspace)
+  if not ok then
+    local message = tostring(current)
+    if workspace.task_error ~= message then
+      notify("Cannot read " .. tasks.label(workspace) .. ": " .. message, vim.log.levels.WARN)
+    end
+    workspace.task_error = message
+    return
+  end
+  workspace.task_error = nil
+  local changed = false
+  if workspace.title ~= M.clean(current.title) then
+    workspace.title = M.clean(current.title)
+    changed = true
+  end
+  if workspace.task_file ~= current.task_file then
+    workspace.task_file = current.task_file
+    changed = true
+  end
+  -- Progress over the task's action list; the dashboard shows it next to the title.
+  local progress = tasks.actions(current)
+  if workspace.actions_done ~= progress.done or workspace.actions_total ~= progress.total then
+    workspace.actions_done, workspace.actions_total = progress.done, progress.total
+    changed = true
+  end
+  if changed then
+    M.save(workspace)
+    M.changed()
+  end
+end
+
 function M.refresh(workspace)
   if not uv.fs_stat(workspace.path) then return end
-  if workspace.source == "local" then
-    local current = tasks.get(workspace)
-    local changed = false
-    if workspace.title ~= M.clean(current.title) then
-      workspace.title = M.clean(current.title)
-      changed = true
-    end
-    if workspace.task_file ~= current.task_file then
-      workspace.task_file = current.task_file
-      changed = true
-    end
-    -- Progress over the task's action list; the dashboard shows it next to the title.
-    local progress = tasks.actions(current)
-    if workspace.actions_done ~= progress.done or workspace.actions_total ~= progress.total then
-      workspace.actions_done, workspace.actions_total = progress.done, progress.total
-      changed = true
-    end
-    if changed then
-      M.save(workspace)
-      M.changed()
-    end
-  end
+  refresh_local(workspace)
   -- A refresh requested while one runs (e.g. an agent settling) must not be dropped:
   -- the running one may have read the worktree before the agent's last write.
   if workspace.refreshing then
