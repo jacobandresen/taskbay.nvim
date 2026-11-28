@@ -31,6 +31,18 @@ local function task_bufs(target)
 end
 local ns = vim.api.nvim_create_namespace("taskbay_relations")
 
+-- Show buf in the current tab, splitting beside a pinned or terminal window instead of replacing it.
+local function show_buf(buf)
+  local tab = vim.api.nvim_get_current_tabpage()
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    if vim.api.nvim_win_get_tabpage(win) == tab then
+      return vim.api.nvim_set_current_win(win)
+    end
+  end
+  if vim.wo.winfixbuf or vim.bo.buftype == "terminal" then vim.cmd("botright vsplit") end
+  vim.api.nvim_set_current_buf(buf)
+end
+
 -- Normalised, editable view of a target's issue data. `write(values)` persists
 -- the edited fields; everything outside the editable keys keeps its storage.
 function M.fields(target)
@@ -163,7 +175,7 @@ function M.decorate(buf, target)
 end
 
 function M.open(target)
-  target = target or core.current()
+  target = target or core.current() or (vim.b.taskbay_task and vim.b.taskbay_task.target)
   if not target then return vim.notify("Choose a task in " .. core.key("panel") .. " first", vim.log.levels.WARN) end
   if target.source ~= "local" then
     -- A remote draft's fields live on its baseline; make sure it exists first.
@@ -209,7 +221,7 @@ function M.open(target)
       vim.bo[buf].modified = false
     end
     vim.bo[buf].filetype = "text"
-    vim.api.nvim_set_current_buf(buf)
+    show_buf(buf)
     -- Tab flips back to the Task tab, matching Tab in the Task tab; q also returns.
     vim.wo.winbar = " \u{f02c} Fields  ·  :write save  ·  Tab task  ·  q back "
     vim.keymap.set("n", "q", function() M.close(target) end, { buffer = buf, nowait = true })
@@ -223,7 +235,7 @@ function M.close(target)
   target = target or core.current()
   assert(target, "Return to a task with the Task/Fields tabs open")
   local buf = task_bufs(target)[1]
-  if buf then return vim.api.nvim_set_current_buf(buf) end
+  if buf then return show_buf(buf) end
   editor().open(target)
 end
 

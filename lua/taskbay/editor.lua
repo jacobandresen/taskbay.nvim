@@ -44,7 +44,7 @@ local function draft(buf)
 end
 
 function M.open(target, reload)
-  target = target or core.current()
+  target = target or core.current() or (vim.b.taskbay_task and vim.b.taskbay_task.target)
   if not target then
     return vim.notify("Choose a task in " .. core.key("panel") .. " first", vim.log.levels.WARN)
   end
@@ -302,8 +302,8 @@ function M.compose(repo, on_created)
   vim.api.nvim_buf_set_name(buf, name)
   -- New tasks start with an Actions checklist: the agent works through and keeps it current.
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# ", "", "## Actions", "", "- [ ] " })
-  -- Leave a pinned window (the agent's terminal) alone.
-  if vim.wo.winfixbuf then vim.cmd("botright vsplit") end
+  -- Leave a pinned or terminal window alone.
+  if vim.wo.winfixbuf or vim.bo.buftype == "terminal" then vim.cmd("botright vsplit") end
   vim.api.nvim_win_set_buf(0, buf)
   vim.wo.winbar = " \u{f0f6} New task  ·  # title, then the body  ·  :write creates it  ·  " .. core.key("panel") .. " starts it "
   local write

@@ -154,8 +154,7 @@ end
 
 function M.export_task(target)
   if not core.require_remote() then return end
-  local info = vim.b.taskbay_task
-  target = target or (info and info.target) or core.current()
+  target = target or (vim.b.taskbay_task and vim.b.taskbay_task.target) or core.current()
   return copy_task(function()
     assert(target and target.source == "local", "Open a local task or activate its workspace before exporting")
     local repo = core.repository(target.task_root, core.settings().remote)

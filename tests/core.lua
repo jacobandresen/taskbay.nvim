@@ -92,7 +92,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(a.files == 3, "Count a renamed file once")
   local done_refreshing, real_run = false, core.run
   core.run = function(argv, cwd, ...)
-    if argv[2] ~= "status" then return real_run(argv, cwd, ...) end
+    if not vim.tbl_contains(argv, "status") then return real_run(argv, cwd, ...) end
     core.run = real_run
     -- Snapshot the worktree now, but answer later: the agent's write lands in between.
     local stale = vim.system(argv, { cwd = cwd }):wait()

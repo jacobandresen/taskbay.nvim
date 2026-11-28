@@ -103,24 +103,25 @@ local function task_files(target, problems)
   end
   if not vim.uv.fs_stat(directory) then return files end
   for name, kind in vim.fs.dir(directory) do
-    local parsed, id = pcall(number, name)
+    local parsed, task_id = pcall(number, name)
     if not parsed then
-      check(false, tostring(id))
-      id = nil
+      check(false, tostring(task_id))
+      task_id = nil
     end
-    if id and (kind == "file" or kind == "link") then
-      if check(id > 0 and not seen[id], "Invalid or duplicate local task ID: " .. name) then
-        seen[id] = true
-        files[#files + 1] = { number = id, task_file = name }
+    if task_id and (kind == "file" or kind == "link") then
+      if check(task_id > 0 and not seen[task_id], "Invalid or duplicate local task ID: " .. name) then
+        seen[task_id] = true
+        files[#files + 1] = { number = task_id, task_file = name }
       end
     elseif name:match("^(%d+)%.json$") then
       sidecars[tonumber(name:match("^(%d+)"))] = name
     end
   end
   -- A metadata sidecar without its Markdown file means the task was mangled.
-  for id, name in pairs(sidecars) do
-    check(seen[id], "Task metadata " .. name .. " has no 'NNN-...' Markdown file")
+  for task_id, name in pairs(sidecars) do
+    check(seen[task_id], "Task metadata " .. name .. " has no 'NNN-...' Markdown file")
   end
+  table.sort(files, function(a, b) return a.number < b.number end)
   return files
 end
 
@@ -186,10 +187,10 @@ providers["local"] = {
     local ok, item = pcall(function()
       local files = task_files(repo)
       -- The numeric maximum: directory order is not numeric order (1000-b.md sorts before 999-a.md).
-      local id = 1
-      for _, file in ipairs(files) do id = math.max(id, file.number + 1) end
-      local task = { source = "local", number = id, task_root = repo.root,
-        task_file = ("%03d-%s.md"):format(id, slug(title)), title = title, repo = repo.repo, host = "local", path = repo.root }
+      local next_id = 1
+      for _, file in ipairs(files) do next_id = math.max(next_id, file.number + 1) end
+      local task = { source = "local", number = next_id, task_root = repo.root,
+        task_file = ("%03d-%s.md"):format(next_id, slug(title)), title = title, repo = repo.repo, host = "local", path = repo.root }
       local path = directory .. "/" .. task.task_file
       assert(core().inside(path, directory), "Local task files must stay inside .tasks")
       local data = M.text(title, body)

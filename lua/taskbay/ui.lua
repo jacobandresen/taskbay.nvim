@@ -361,7 +361,6 @@ function M.dashboard()
   vim.bo[dashboard].filetype = "taskbay"
   vim.api.nvim_buf_set_name(dashboard, "taskbay://panel/" .. dashboard)
   local height = math.max(10, vim.tbl_count(core.workspaces) + 7)
-  local size = geometry(112, height)
   local win = float(dashboard, 112, height, {
     style = "minimal",
     border = "rounded",

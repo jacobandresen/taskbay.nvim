@@ -77,11 +77,12 @@ export default async function (pi: ExtensionAPI) {
     const input = event.input as Record<string, unknown>;
     // An allowlist, so fields pi-subagents adds later are blocked until someone decides to allow them.
     // Unset values count as absent: some models send every optional field as null or "null".
+    const isSet = (value: unknown) => value !== undefined && value !== null && value !== "null";
     const unknown = Object.entries(input)
-      .filter(([key, value]) => value !== undefined && value !== null && value !== "null" && !ALLOWED_FIELDS.has(key));
+      .filter(([key, value]) => isSet(value) && !ALLOWED_FIELDS.has(key));
     if (event.toolName === "subagent_launch" || unknown.length > 0 || typeof input.agent !== "string"
-      || input.async !== false || (input.worktree !== undefined && input.worktree !== false)
-      || (input.cwd !== undefined && input.cwd !== ctx.cwd)) {
+      || input.async !== false || (isSet(input.worktree) && input.worktree !== false)
+      || (isSet(input.cwd) && input.cwd !== ctx.cwd)) {
       return { block: true, reason: "Issue tabs support one foreground subagent per call: set agent, async: false, the current cwd, and an explicit model. No workflow scripts, background jobs, nested launches, or managed worktrees." };
     }
     if (!expectedModel) {
