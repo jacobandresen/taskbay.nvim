@@ -20,7 +20,7 @@ Every boat's orders (its prompt) say:
 5. Never commit, merge, push, close issues, install dependencies or remove worktrees.
    The treasure belongs to the captain.
 
-It's more what you'd call *guidelines*: worktrees are no sandbox, and agents run
+It's more what you'd call _guidelines_: worktrees are no sandbox, and agents run
 with your permissions.
 
 ## ⚓ Install
@@ -38,14 +38,14 @@ lazy.nvim runs `build.lua`; with other managers, run `:TaskbaySetup` once.
 
 ## 🗺️ A voyage
 
-| Key | |
-| --- | --- |
-| `Space a n` | Write the orders: a Markdown task with a checklist, saved by `:write` |
-| `Space a w` | The harbour: one panel for everything (`?` lists its keys) |
-| `Enter` | Launch: worktree `task/N` from `HEAD`, agent in its own tab |
-| `d` · `c` · `R` | Inspect the diff · send it back out · relaunch with new orders |
-| `m` | Bring it home: commit and merge into your checkout (confirmed) |
-| `Space a p` / `F6` | Show or hide the current tab's agent |
+| Key                |                                                                       |
+| ------------------ | --------------------------------------------------------------------- |
+| `Space a n`        | Write the orders: a Markdown task with a checklist, saved by `:write` |
+| `Space a w`        | The harbour: one panel for everything (`?` lists its keys)            |
+| `Enter`            | Launch: worktree `task/N` from `HEAD`, agent in its own tab           |
+| `d` · `c` · `R`    | Inspect the diff · send it back out · relaunch with new orders        |
+| `m`                | Bring it home: commit and merge into your checkout (confirmed)        |
+| `Space a p` / `F6` | Show or hide the current tab's agent                                  |
 
 Up to `max_agents` boats (3) sail at once; the rest wait at the dock.
 `Space a G` turns on GitHub: import issues as tasks, publish tasks as issues.
