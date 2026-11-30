@@ -218,13 +218,7 @@ local helpers = [[
     local workspace = e2e.by_number(number)
     return workspace and core.jobs[workspace.id]
   end
-  function e2e.live()
-    local count = 0
-    for _, job in pairs(core.jobs) do
-      if not job.exited then count = count + 1 end
-    end
-    return count
-  end
+  function e2e.live() return core.live() end
   function e2e.float_lines(title)
     for _, win in ipairs(vim.api.nvim_list_wins()) do
       local config = vim.api.nvim_win_get_config(win)

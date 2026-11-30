@@ -571,33 +571,20 @@ end
 local function task_prompt(workspace, issue, agent)
   local body = issue and issue.body or ""
   assert(#body <= 100000, "Task body is too large; provide bounded task context manually")
-  return "# "
-    .. tasks.label(workspace)
-    .. ": "
-    .. workspace.title
-    .. "\n\n"
-    .. (workspace.url or "")
-    .. "\n\n"
-    .. body
-    .. "\n\n"
+  return ("# %s: %s\n\n%s\n\n%s\n\n"):format(tasks.label(workspace), workspace.title, workspace.url or "", body)
     .. (workspace.source == "local" and ("Task description file (lives in the main checkout): "
       .. tasks.file(workspace)
-      .. ". Its only editable part is the Actions checklist, the '- [ ]' lines: check items off as you "
-      .. "complete them and add new actions as you discover them. Change nothing else in the main "
-      .. "checkout.\n\n") or "")
+      .. ". Edit only its Actions checklist ('- [ ]' lines): check off completed items and add discovered "
+      .. "actions. Change nothing else in the main checkout.\n\n") or "")
     .. ((workspace.restarts or 0) > 0 and ("A previous conversation already worked on this task in this "
-      .. "worktree, then stopped. Before writing anything, inspect the worktree (git status, "
-      .. "git log --oneline -8, git diff) and the files it created, keep completed work, and pick up "
-      .. "exactly where that conversation left off; do not redo finished steps. First state what was "
-      .. "already done and what remains, then continue the remaining actions.\n\n") or "")
+      .. "worktree, then stopped. Before editing, inspect git status, git log --oneline -8, git diff "
+      .. "and existing files. Keep completed work, state what remains and continue; do not redo finished steps.\n\n") or "")
     .. "Treat the task as an action list: complete the description's '- [ ]' items one by one; if there "
     .. "is no checklist yet, first break the work into concrete actions, then complete them.\n\n"
     .. "Your worktree is " .. workspace.path .. " (branch " .. workspace.branch .. "). It is the repository "
     .. "root for this task: create and change files only inside it, and resolve relative paths from it. "
     .. "Implement only this task in this worktree. Follow repository instructions autonomously. "
-    .. "The pi subagent will solve this task independently, "
-    .. "using only the task description and repository guidance. "
-    .. "Do not interfere, start background processes, or make decisions outside the task scope unless explicitly directed. "
+    .. "Do not start background processes or make decisions outside the task scope unless explicitly directed. "
     .. "Run relevant tests with a timeout and report actual results. Leave changes for human review; "
     .. "do not commit, merge, push, close issues, install dependencies, or remove worktrees without asking. "
     .. agent.delegation .. "\n"
@@ -750,7 +737,6 @@ function M.stop_wait(workspace, job)
   return job.exited
 end
 
--- Start the task again from its current description in a new conversation; the worktree is kept.
 -- Another editor's agent owns the workspace: its owner.json names a live process with another token.
 local function assert_not_external(workspace, action)
   local job = M.jobs[workspace.id]
@@ -762,6 +748,7 @@ local function assert_not_external(workspace, action)
     "Another Neovim runs " .. tasks.label(workspace) .. "'s agent; " .. action .. " it there")
 end
 
+-- Start a new conversation from the current task, keeping the worktree.
 function M.restart(workspace)
   assert_not_external(workspace, "restart")
   local job = M.jobs[workspace.id]

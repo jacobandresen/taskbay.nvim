@@ -41,7 +41,6 @@ local function baseline()
     temp .. "/state/issue-drafts/" .. vim.fn.sha256("github.com/test/repo#42") .. "/baseline.json"), "\n"))
 end
 
-local function boom(err) error(debug.traceback(err), 0) end
 T.create_repository("repo", { ["code.txt"] = { "Original" } })
 T.case("minimal task view, sidecar edits, snapshot intact, publish diffs", function()
   local repo = await(function() return core.repository(temp .. "/repo") end)

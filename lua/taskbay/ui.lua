@@ -434,13 +434,13 @@ function M.dashboard()
       if entry and entry.pending then return not_started() end
       if entry then core.task(function() core.continue(entry) end) end
     end,
-    d = action(function(w) review.review(w) end),
+    d = action(review.review),
     D = action(function(w) review.review(w, "issue") end),
     v = action(function(w)
       core.open(w)
       edit.open(w)
     end, function(entry) edit.open(draft_target(entry)) end),
-    f = action(function(w) core.task(function() fields.open(w) end) end,
+    f = action(fields.open,
       function(entry) fields.open(draft_target(entry)) end),
     X = function()
       local entry = selected()
@@ -518,8 +518,7 @@ function M.task_created(target)
   if panel_open() then reload() end
 end
 
--- opts.from_panel: reopen the workspace panel on the new row after :write, so
--- selecting the issue happens in the panel.
+-- from_panel reopens the panel on the new task after :write.
 function M.new_task(title, root, from_panel)
   core.task(function()
     local repo = core.repository(root or core.root(), "local")

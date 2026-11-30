@@ -2,26 +2,14 @@
 
 [![tests](https://github.com/jacobandresen/taskbay.nvim/actions/workflows/test.yml/badge.svg)](https://github.com/jacobandresen/taskbay.nvim/actions/workflows/test.yml)
 
-**A harbour for autonomous coding agents in Neovim.** Every agent is a pirate boat:
-it sails out of the taskbay in a Git worktree, branch and conversation of its own.
-You are the fleet captain. You write the orders, inspect the plunder and decide
-what reaches your branch.
+**A harbour for coding agents in Neovim.** Write Markdown tasks, run each agent
+in its own Git worktree, and review and merge its changes.
 
-![taskbay demo: two tasks written, two agents at sea at once, a diff inspected, one task brought home and merged](demo/taskbay.gif)
+![taskbay demo: create tasks, run two agents, inspect a diff, and merge a task](demo/taskbay.gif)
 
-## 🏴‍☠️ The pirate code
-
-Every boat's orders (its prompt) say:
-
-1. Sail only in your own worktree.
-2. Raid only your own task, and follow the repository's rules.
-3. Tick off the `- [ ]` checklist as you go.
-4. Run the tests and report what really happened.
-5. Never commit, merge, push, close issues, install dependencies or remove worktrees.
-   The treasure belongs to the captain.
-
-It's more what you'd call _guidelines_: worktrees are no sandbox, and agents run
-with your permissions.
+Agents are prompted to stay task-scoped, update checklists, run tests, and ask
+before committing, merging, pushing, publishing, installing dependencies or
+removing worktrees. **Worktrees are not sandboxes:** agents run with your permissions.
 
 ## ⚓ Install
 
@@ -36,18 +24,19 @@ GitHub issues you also need [gh](https://cli.github.com) (optional).
 
 lazy.nvim runs `build.lua`; with other managers, run `:TaskbaySetup` once.
 
-## 🗺️ A voyage
+## 🗺️ Workflow
 
-| Key                |                                                                       |
-| ------------------ | --------------------------------------------------------------------- |
-| `Space a n`        | Write the orders: a Markdown task with a checklist, saved by `:write` |
-| `Space a w`        | The harbour: one panel for everything (`?` lists its keys)            |
-| `Enter`            | Launch: worktree `task/N` from `HEAD`, agent in its own tab           |
-| `d` · `c` · `R`    | Inspect the diff · send it back out · relaunch with new orders        |
-| `m`                | Bring it home: commit and merge into your checkout (confirmed)        |
-| `Space a p` / `F6` | Show or hide the current tab's agent                                  |
+| Key                | Action |
+| ------------------ | ------ |
+| `Space a n`        | Write a Markdown task; `:write` saves it |
+| `Space a w`        | Open the task panel (`?` lists its keys) |
+| `Enter`            | Launch from `HEAD` in a separate worktree and tab |
+| `d` · `c` · `R`    | Inspect diff · continue · restart with current task |
+| `m`                | Commit and merge into your checkout (confirmed) |
+| `Space a p` / `F6` | Show or hide the current tab's agent |
 
-Up to `max_agents` boats (3) sail at once; the rest wait at the dock.
+Up to `max_agents` agents (3) run at once. Extra tasks are prepared; press `p`
+in the panel when a slot is free.
 `Space a G` turns on GitHub: import issues as tasks, publish tasks as issues.
 Everything else is in `:help taskbay`.
 
@@ -64,23 +53,23 @@ opts = {
 }
 ```
 
-## 🚢 Bring your own ships
+## 🚢 Drivers
 
 Agents and issue trackers are driver modules. Copy
 [`agents/pi.lua`](lua/taskbay/agents/pi.lua) for a new agent (Claude Code,
 Codex, ...) or [`remotes/github.lua`](lua/taskbay/remotes/github.lua) for a new
-tracker (GitLab via `glab`, ...). Each file documents its interface, and
-`tests/remote.lua` shows a complete tracker in a few dozen lines.
+tracker (GitLab via `glab`, ...). Each file documents its interface;
+`tests/remote.lua` provides a tracker example.
 
 ## 🧪 Tests
 
 ```sh
-nvim -l tests/run.lua        # offline: scripted pi and gh stand-ins
-nvim -l tests/coverage.lua   # the same, failing below 100% line coverage
+nvim --headless -u NONE -i NONE -l tests/run.lua       # offline pi/gh stand-ins
+nvim --headless -u NONE -i NONE -l tests/coverage.lua  # requires 100% line coverage
 ```
 
 `python3 demo/record.py && python3 demo/gif.py` re-records the demo.
 
 ## License
 
-[MIT](LICENSE). Plunder freely; keep the notice.
+[MIT](LICENSE).

@@ -2,6 +2,19 @@
 
 All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.1.7] - 2026-11-30
+
+### Fixed
+
+- Refuse merges when the confirmed destination changes branches or detaches HEAD ([#43](https://github.com/jacobandresen/taskbay.nvim/issues/43)).
+- Keep published fields current for subsequent edits, preserving the original issue snapshot and local relations ([#42](https://github.com/jacobandresen/taskbay.nvim/issues/42)).
+- Preserve user and plugin mappings when contextual Taskbay actions are unavailable ([#44](https://github.com/jacobandresen/taskbay.nvim/issues/44)).
+
+### Changed
+
+- Trim repetitive prompts, documentation, comments and test helpers; remove unused locals and tracked Python bytecode.
+- Shared task prompts follow the configured agent's delegation policy.
+
 ## [0.1.6] - 2026-11-30
 
 ### Fixed
@@ -68,6 +81,7 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 First release.
 
+[0.1.7]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.3...v0.1.4

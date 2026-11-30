@@ -2,7 +2,6 @@
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/lib.lua")({
   name = "core", settings = { remote_enabled = true },
 })
-local plugin = T.plugin
 local core = require("taskbay.core")
 local ui = require("taskbay.ui")
 local uv = vim.uv
