@@ -1096,7 +1096,10 @@ function M.setup()
     callback = function(event)
       if event.event == "TabEnter" and _G.LazyVim then LazyVim.root.cache = {} end
       local workspace = M.current()
-      if workspace then M.task(function() M.refresh(workspace) end) end
+      if workspace then
+        if event.event == "TabEnter" then M.show(workspace) end
+        M.task(function() M.refresh(workspace) end)
+      end
     end,
   })
   vim.api.nvim_create_autocmd("VimLeavePre", {
