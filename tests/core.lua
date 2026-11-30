@@ -191,6 +191,16 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(not core.accept_status(a, job, snapshot), "Reject stale process events")
   core.open(b)
   assert(core.jobs[a.id].activity == "working" and core.current() == b, "Late updates must not retarget current tab")
+  vim.api.nvim_set_current_tabpage(tab_b)
+  vim.api.nvim_set_current_tabpage(tab_a)
+  assert(vim.api.nvim_get_current_buf() == core.jobs[a.id].buf,
+    "Entering an active task tab focuses its agent terminal")
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab_a)) do
+    if vim.api.nvim_win_get_buf(win) ~= core.jobs[a.id].buf then
+      vim.api.nvim_set_current_win(win)
+      break
+    end
+  end
   local source = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(0, source)
   vim.api.nvim_buf_set_name(source, b.path .. "/same name.txt")
