@@ -121,7 +121,8 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   end, "does not match")
 
   local workspace = await(function() return core.prepare(repo, a, "HEAD", true) end)
-  assert(workspace.branch == "task/1" and workspace.path:match("/task%-1$"))
+  assert(workspace.branch == "task/1-resumable-search" and workspace.path:match("%-worktrees/1%-resumable%-search$"),
+    workspace.branch .. " " .. workspace.path)
   assert(workspace.source == "local" and workspace.task_root == repo.root)
   assert(workspace.task_file == a.task_file and tasks.identity(workspace) == tasks.identity(a))
   local github = { source = "github", host = "github.com", repo = "test/repo", root = repo.root, common = repo.common }
@@ -341,14 +342,14 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   end, 10), table.concat(messages, "\n"))
   local active = core.current()
   local running = core.jobs[active.id]
-  assert(active.branch == "task/4" and vim.fn.jobwait({ running.channel }, 0)[1] == -1)
+  assert(active.branch:match("^task/4%-") and vim.fn.jobwait({ running.channel }, 0)[1] == -1)
   local context
   for _, arg in ipairs(running.argv) do
     if arg:sub(1, 1) == "@" then context = table.concat(vim.fn.readfile(arg:sub(2)), "\n") end
   end
   assert(context and context:find("My own task", 1, true) and context:find("A second edit.", 1, true)
     and context:find(tasks.file(own), 1, true), "A newly written task must reach its running pi agent")
-  assert(context:find("Your worktree is " .. active.path .. " (branch task/4)", 1, true)
+  assert(context:find("Your worktree is " .. active.path .. " (branch " .. active.branch .. ")", 1, true)
     and context:find("create and change files only inside it", 1, true),
     "The prompt must name the worktree as the task's repository root, not the main checkout")
   assert(vim.tbl_contains(running.argv, "Implement the attached task."))
