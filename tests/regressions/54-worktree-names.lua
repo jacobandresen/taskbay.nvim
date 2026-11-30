@@ -138,4 +138,21 @@ T.case("edge cases: exhausted names, stuck renames and foreign sessions", functi
   ws.renaming, core.sleep = nil, sleep
 end)
 
+T.case("a refresh during another refresh's move counts the moved worktree", function()
+  local ws = prepare("Racing refresh")
+  T.write(ws.path .. "/changed.txt", { "new" })
+  tasks.update(ws, "Raced", tasks.get(ws).body)
+  local run = core.run
+  core.run = function(argv, ...)
+    if argv[4] == "move" then core.sleep(200) end
+    return run(argv, ...)
+  end
+  core.task(function() core.refresh(ws) end)
+  assert(vim.wait(3000, function() return ws.renaming end, 5), "The first refresh is moving the worktree")
+  ws.files = nil
+  refresh(ws)
+  core.run = run
+  assert(ws.path == worktrees .. "/" .. ws.number .. "-raced" and ws.files == 1, vim.inspect({ ws.path, ws.files }))
+end)
+
 T.done("regression #54: worktrees are named <number>-<title> and follow renames")

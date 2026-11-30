@@ -1254,20 +1254,30 @@ function M.refresh(workspace)
   if not uv.fs_stat(workspace.path) then return end
   refresh_local(workspace)
   M.rename(workspace)
+  settle_rename(workspace) -- another refresh may be moving it; count the final path
   if not uv.fs_stat(workspace.path) then return end
   -- A refresh requested while one runs (e.g. an agent settling) must not be dropped:
   -- the running one may have read the worktree before the agent's last write.
+  -- The caller still waits for that rerun, so its counts are current when it returns.
   if workspace.refreshing then
     workspace.refresh_again = true
+    local wanted = workspace.refresh_runs + 1
+    for _ = 1, 600 do
+      if (workspace.refreshed_run or 0) >= wanted then break end
+      M.sleep(50)
+    end
     return
   end
   workspace.refreshing = true
+  workspace.refresh_runs = (workspace.refresh_runs or 0) + 1
+  local run = workspace.refresh_runs
   local count, message = changed_count(workspace.path)
   workspace.refreshing = false
   if workspace.refresh_again then
     workspace.refresh_again = false
     return M.refresh(workspace)
   end
+  workspace.refreshed_run = run
   if not count then
     if workspace.git_error ~= message then
       notify("Cannot refresh " .. tasks.label(workspace) .. ": " .. message)
