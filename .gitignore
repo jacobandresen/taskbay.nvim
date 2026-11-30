@@ -1,2 +1,4 @@
 agents/pi/node_modules/
 doc/tags
+__pycache__/
+*.py[cod]

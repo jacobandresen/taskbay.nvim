@@ -4,9 +4,7 @@ local M = {}
 local core = require("taskbay.core")
 local tasks = require("taskbay.store")
 
--- The only remaining picker: importing remote issues copies them into local
--- tasks (never starts one). Working on an issue happens only from the
--- workspace panel, where the imported task becomes a selectable row.
+-- Import remote issues as local tasks without starting agents.
 function M.import_picker(repository, query, limit)
   if not core.require_remote() then return end
   local root = repository and repository.root or core.root()
@@ -124,8 +122,8 @@ local function import_now(repo, items)
     last = imported
   end
   if last then require("taskbay.editor").open(last) end
-  vim.notify(("Imported %d issue(s) as local task(s); the original issue data (labels, comments, ...) "
-    .. "is kept in each task's metadata"):format(#fetched), vim.log.levels.INFO, { title = "Taskbay" })
+  vim.notify(("Imported %d issue(s) as local tasks; original issue data is in each task's metadata")
+    :format(#fetched), vim.log.levels.INFO, { title = "Taskbay" })
 end
 
 function M.import_issues(repo, items)

@@ -15,10 +15,8 @@ CONTENTS                                                     *taskbay-contents*
 ==============================================================================
 1. INTRODUCTION                                                 *taskbay-intro*
 
-taskbay runs several coding agents side by side, each in a Git worktree, branch
-and conversation of its own. Every agent is a pirate boat sailing out of the
-taskbay; you are the fleet captain. You write the orders (a Markdown task),
-review the plunder (the diff) and decide what goes into your branch.
+taskbay runs coding agents side by side, each in its own Git worktree, branch
+and conversation. Write Markdown tasks, review diffs and choose what to merge.
 
 Requirements: Neovim 0.12+, Git, snacks.nvim, and a coding agent (the default
 driver runs pi; its extension needs npm once, see |:TaskbaySetup|). gh is
@@ -56,7 +54,8 @@ run with your user's permissions.
 4. m stops the agent, commits the worktree and merges the branch into your
    checkout, after confirmation.
 
-At most "max_agents" agents run at once; further tasks are prepared and wait.
+At most "max_agents" agents run at once; further tasks are prepared.
+Press p in the panel when a slot is free.
 
 ==============================================================================
 4. KEYS                                                          *taskbay-keys*

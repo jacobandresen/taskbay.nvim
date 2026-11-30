@@ -1,6 +1,5 @@
 -- Run: timeout 60 nvim --headless -u NONE -i NONE -l tests/tasks.lua
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h") .. "/lib.lua")({ name = "tasks" })
-local plugin = T.plugin
 local core = require("taskbay.core")
 local tasks = require("taskbay.store")
 local editor = require("taskbay.editor")
@@ -492,6 +491,29 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   local count = #messages
   vim.cmd("TaskbayImport")
   assert(#messages > count and messages[#messages]:find("GitHub integration is disabled", 1, true))
+end)
+
+T.case("task prompts follow the configured agent without implying automatic delegation", function()
+  local pi = require("taskbay.agents.pi")
+  local delegation = "Delegate only when requested, using the configured agent's tools."
+  package.loaded["taskbay.agents.test_agent"] = vim.tbl_extend("force", pi, { title = "Test Agent", delegation = delegation })
+  T.configure({ agent = "test_agent" })
+  local repo = T.create_repository("agent-driver")
+  local task = tasks.create(repo, "Driver-neutral task", "- [ ] Keep this task's context")
+  local workspace = await(function() return core.prepare(repo, task, "HEAD", true) end)
+  local job = T.start(workspace)
+  local prompt
+  for _, arg in ipairs(job.argv) do
+    if arg:sub(1, 1) == "@" then prompt = table.concat(vim.fn.readfile(arg:sub(2)), "\n") end
+  end
+  assert(prompt and prompt:find(task.title, 1, true) and prompt:find(tasks.file(task), 1, true))
+  assert(prompt:find(delegation, 1, true) and not prompt:find("The pi subagent", 1, true),
+    "Shared prompts must use the configured driver's delegation policy, not assume a pi subagent")
+  assert(prompt:find("create and change files only inside it", 1, true)
+    and prompt:find("Run relevant tests with a timeout", 1, true)
+    and prompt:find("without asking", 1, true), "Trimming must retain worktree, testing and approval rules")
+  assert(await(function() return core.stop_wait(workspace, job) end))
+  T.configure({ agent = "pi" })
 end)
 
 for id, job in pairs(core.jobs) do

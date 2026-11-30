@@ -18,7 +18,6 @@ def font_file(style):
         found = subprocess.run(["fc-match", "-f", "%{file}", f"{name}:style={style}"], capture_output=True, text=True).stdout
         if found: return found
 fonts = {False: ImageFont.truetype(font_file("Regular"), SIZE), True: ImageFont.truetype(font_file("Bold"), SIZE)}
-left, top, right, bottom = fonts[False].getbbox("M")
 cw, ch = round(fonts[False].getlength("M")), SIZE + 4
 
 def palette(n):  # xterm 256 colours
@@ -34,7 +33,7 @@ def render(text, width, height):
     image = Image.new("RGB", (width * cw, height * ch), BG)
     draw = ImageDraw.Draw(image)
     body = text.split("\x1b[2J", 1)[-1]
-    body, cursor = re.subn(r"\x1b\[(\d+);(\d+)H$", "", body)
+    body = re.sub(r"\x1b\[\d+;\d+H$", "", body)
     fg, bg, bold, reverse = FG, None, False, False
     for row, line in enumerate(body.split("\r\n")[:height]):
         col = 0

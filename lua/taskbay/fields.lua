@@ -1,9 +1,6 @@
--- The Fields tab is the advanced half of a task. The Task buffer shows the
--- minimal view (title, Markdown body, relations); Fields edits labels,
--- assignees, milestone, state and relations and shows read-only issue data.
--- Local tasks store everything in the '.tasks/NNN.json' sidecar; remote drafts
--- overlay edits onto the baseline snapshot, so nothing from the original issue
--- is ever dropped or mutated. Issues arrive normalised by their driver (taskbay/remotes).
+-- Fields edits labels, assignees, milestone, state and relations.
+-- Local tasks use .tasks/NNN.json; remote drafts keep editable fields beside
+-- the original issue snapshot. Drivers normalise issue data.
 local M = {}
 local core = require("taskbay.core")
 local tasks = require("taskbay.store")
@@ -47,8 +44,7 @@ end
 -- the edited fields; everything outside the editable keys keeps its storage.
 function M.fields(target)
   local fields = {
-    labels = {}, assignees = {}, milestone = nil, state = "open", relations = {},
-    readonly = {}, write = nil,
+    labels = {}, assignees = {}, state = "open", relations = {}, readonly = {},
   }
   if target.source == "local" then
     local meta = tasks.get_meta(target)
@@ -127,7 +123,7 @@ end
 -- Parse edited buffer lines back into a values table. Each relation belongs to
 -- the 'kind:' line it was written under.
 function M.values(lines)
-  local values = { labels = {}, assignees = {}, milestone = nil, state = "open", relations = {} }
+  local values = { labels = {}, assignees = {}, state = "open", relations = {} }
   for _, raw in ipairs(lines) do
     local line = vim.trim(raw)
     if line:match("^%-%-%-") then break end
@@ -199,10 +195,8 @@ function M.open(target)
         buffer = buf,
         callback = function()
           core.task(function()
-            -- Parse the editable section, then persist through the write path
-            -- captured at render, which re-reads storage (external edits are
-            -- never overwritten; snapshots stay verbatim).
-            local values = M.values(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) -- M.values skips # lines
+            -- Re-read storage before saving editable fields; preserve unrelated metadata.
+            local values = M.values(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
             fields.write(values)
             vim.bo[buf].modified = false
             vim.notify("Saved fields for " .. tasks.label(target), vim.log.levels.INFO)
@@ -214,8 +208,7 @@ function M.open(target)
         end,
       })
     end
-    -- Fresh render on every open; the write path re-reads storage, so external
-    -- edits are never overwritten by a stale buffer. Unsaved edits in the buffer are kept.
+    -- Re-render saved fields, but keep unsaved buffer edits.
     if not (existing and vim.bo[buf].modified) then
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
       vim.bo[buf].modified = false

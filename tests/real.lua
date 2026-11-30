@@ -3,7 +3,8 @@
 -- and waits until each agent has implemented its own task in its own worktree.
 -- Only a model whose provider baseUrl is on this machine is accepted; the isolated pi
 -- config has no credentials, so hosted providers cannot be reached.
---   make test-pi-real   (PI_REAL_MODEL=ollama/<id>, PI_REAL_TIMEOUT=<seconds>, PI_REAL_FOLLOWUPS=<n>)
+--   nvim --headless -u NONE -i NONE -l tests/real.lua
+--   PI_REAL_MODEL=ollama/<id>, PI_REAL_TIMEOUT=<seconds>, PI_REAL_FOLLOWUPS=<n>
 local uv = vim.uv
 local plugin = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
 -- The pi settings template and local models (the dotfiles' pi/agent by default).
