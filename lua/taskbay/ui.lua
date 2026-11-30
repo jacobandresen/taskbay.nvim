@@ -581,16 +581,20 @@ function M.setup()
       { keys.send, function() agents.send(true) end, "Send Selection to the Agent", agents.available(), "x" },
     }
   end
+  local owned_maps = {}
   local function refresh_dynamic_maps()
     for _, map in ipairs(contextual_maps()) do
       local mode = map[5] or "n"
+      local id = mode .. ":" .. map[1]
       -- maparg in dict mode yields an EMPTY table when nothing is mapped.
       local mapped = vim.fn.maparg(map[1], mode, false, true)
       local exists = type(mapped) == "table" and next(mapped) ~= nil
       if map[4] and not exists then
         vim.keymap.set(mode, map[1], map[2], { desc = map[3] })
-      elseif not map[4] and exists then
-        pcall(vim.keymap.del, mode, map[1])
+        owned_maps[id] = map[2]
+      elseif not map[4] and owned_maps[id] and mapped.buffer == 0 and mapped.callback == owned_maps[id] then
+        vim.keymap.del(mode, map[1])
+        owned_maps[id] = nil
       end
     end
   end
