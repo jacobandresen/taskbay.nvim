@@ -4,6 +4,8 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-11-30
+
 ### Changed
 
 - Worktrees and branches are named after the task: `<repo>-worktrees/3-add-a-farewell-function` on `task/3-add-a-farewell-function` (`issue/...` for issues). They follow title changes when it is safe, and old `task-N` worktrees are migrated ([#54](https://github.com/jacobandresen/taskbay.nvim/issues/54)).
@@ -94,6 +96,7 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 First release.
 
+[0.1.9]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.5...v0.1.6
