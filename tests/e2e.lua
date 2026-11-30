@@ -134,8 +134,11 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     end
     assert(owned[1] and owned[2] and owned[3] and not owned[4])
     local tabline = vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true }).str
-    for number = 1, 3 do
-      assert(tabline:find("project/" .. number .. "-", 1, true) and tabline:find(" working", 1, true), tabline)
+    for _, ws in pairs(core.workspaces) do
+      if ws.number <= 3 then
+        assert(tabline:find("project/" .. ws.number .. " " .. ws.title:sub(1, 20), 1, true)
+          and tabline:find(" working", 1, true), tabline)
+      end
     end
   ]])
   assert(sh({ "git", "status", "--porcelain" }) == "?? .tasks/", "The main checkout must stay untouched")

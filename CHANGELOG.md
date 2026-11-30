@@ -4,8 +4,11 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-11-30
+
 ### Changed
 
+- Tab headers show the readable task title (clipped with an ellipsis) instead of the slugified file name ([#51](https://github.com/jacobandresen/taskbay.nvim/issues/51)).
 - Taskbay starts only inside a single Git repository. Outside Git or in a nested repository it waits in standby: its keys and commands explain what is missing (listing repositories found in the directory), and it starts once used from, `:cd` into, or a file opened from a repository ([#49](https://github.com/jacobandresen/taskbay.nvim/issues/49)).
 
 ## [0.1.7] - 2026-11-30
@@ -87,6 +90,7 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 First release.
 
+[0.1.8]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.4...v0.1.5

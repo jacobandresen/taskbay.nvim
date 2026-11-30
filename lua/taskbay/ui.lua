@@ -82,10 +82,11 @@ function M.tabline()
   local parts = {}
   for i, tab in ipairs(vim.api.nvim_list_tabpages()) do
     local workspace = core.workspaces[vim.t[tab].taskbay_workspace or ""]
+    local title = workspace and vim.trim(core.clean(workspace.title or ""))
     local label = workspace
         and (icon(core.status(workspace)) .. " "
-          .. vim.fs.basename(workspace.repo) .. (workspace.source == "local" and "/" or "#")
-          .. (tasks.name(workspace, 22) or ("task-" .. workspace.number)) .. " " .. core.status(workspace))
+        .. vim.fs.basename(workspace.repo) .. (workspace.source == "local" and "/" or "#") .. workspace.number
+        .. " " .. (title ~= "" and clip(title, 28) or ("task-" .. workspace.number)) .. "  " .. core.status(workspace))
       or ("Tab " .. i)
     local select = workspace and ("%%%d@v:lua.require'taskbay.ui'.tab_click@"):format(i) or ("%%%dT"):format(i)
     parts[#parts + 1] = ("%s%s %s %s"):format(
