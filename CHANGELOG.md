@@ -4,6 +4,12 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-11-30
+
+### Fixed
+
+- A refresh that overlaps another one (for example while it moves a renamed worktree) waits for it, so file counts and paths are current ([#54](https://github.com/jacobandresen/taskbay.nvim/issues/54)).
+
 ## [0.1.9] - 2026-11-30
 
 ### Changed
@@ -96,6 +102,7 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 First release.
 
+[0.1.10]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.6...v0.1.7
