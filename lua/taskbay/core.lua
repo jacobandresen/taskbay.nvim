@@ -822,6 +822,10 @@ function M.finish(workspace)
     git(workspace.path, "add", "-A")
     git(workspace.path, "commit", "-m", tasks.label(workspace))
   end
+  local destination_branch = vim.trim(git(primary.path, "branch", "--show-current"))
+  assert(destination_branch == primary.branch,
+    "Merge destination branch changed; expected " .. primary.branch .. ", found "
+      .. (destination_branch ~= "" and destination_branch or "detached HEAD") .. ". Review and finish again")
   -- Git itself refuses a merge that would overwrite uncommitted changes in the primary checkout.
   local ok, err = pcall(git, primary.path, "merge", "--no-edit", workspace.branch)
   if not ok then
