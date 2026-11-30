@@ -64,6 +64,14 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   expect_error(function() tasks.create(repo, "Another") end, "duplicate local task ID")
   assert(not vim.uv.fs_stat(repo.root .. "/.tasks/.create.lock"), "Creation failures release their lock")
   assert(vim.uv.fs_unlink(duplicate))
+  -- A lock left by a crash must not block creation forever; a fresh one is respected.
+  local lock = repo.root .. "/.tasks/.probe.lock"
+  core.write(lock, "")
+  assert(not core.exclusive(lock), "A fresh lock is respected")
+  assert(vim.uv.fs_utime(lock, os.time() - 60, os.time() - 60))
+  local fd = assert(core.exclusive(lock), "A stale lock is replaced")
+  vim.uv.fs_close(fd)
+  assert(vim.uv.fs_unlink(lock))
   -- Metadata sidecar: '.tasks/NNN.json' keeps the Markdown file minimal while
   -- storing the imported snapshot, editable fields and relations.
   local meta = { labels = { "bug", "cli" }, assignees = { "jacob" }, milestone = "v1",

@@ -72,17 +72,17 @@ function M.update(target, title, body, changes)
     vim.list_extend(argv, changes.milestone == "" and { "--remove-milestone" } or { "--milestone", changes.milestone })
   end
   local cwd = target.path or target.root
-  core().run(argv, cwd, false, body)
+  core().run(argv, cwd, false, body, core().long)
   -- gh issue edit has no state flag: state changes are gh issue close / reopen.
   if changes.state then
     core().run({ "gh", "issue", changes.state == "closed" and "close" or "reopen", tostring(target.number),
-      "--repo", slug(target) }, cwd)
+      "--repo", slug(target) }, cwd, false, nil, core().long)
   end
 end
 
 function M.create(repo, title, body)
   local result = core().run({ "gh", "issue", "create", "--repo", slug(repo), "--title", title, "--body-file", "-" },
-    repo.root, false, body or "")
+    repo.root, false, body or "", core().long)
   local url = vim.trim(result.stdout)
   local number = tonumber(url:match("^https?://" .. vim.pesc(slug(repo)) .. "/issues/(%d+)$"))
   assert(tasks().valid_id(number), "Unexpected issue URL; inspect GitHub before retrying: " .. url)
