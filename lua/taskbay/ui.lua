@@ -557,8 +557,49 @@ function M.toggle_remote()
   end
 end
 
+-- Outside a single Git repository Taskbay waits in standby: its entry points explain what it
+-- needs, and it starts on the first use from inside one, or as soon as :cd or a buffer enters one.
+function M.standby()
+  local group = vim.api.nvim_create_augroup("taskbay_standby", { clear = true })
+  local function start(quiet)
+    local root, problem = core.scope()
+    if not root then
+      if not quiet then vim.notify(core.fit(problem), vim.log.levels.ERROR, { title = "Taskbay" }) end
+      return false
+    end
+    vim.api.nvim_del_augroup_by_id(group)
+    M.setup()
+    if quiet then
+      vim.notify(core.fit("Taskbay is ready in " .. vim.fn.fnamemodify(root, ":~") .. "; " .. core.key("panel")
+        .. " opens the task panel."), vim.log.levels.INFO, { title = "Taskbay" })
+    end
+    return true
+  end
+  local keys = core.settings().keys
+  for _, map in ipairs({
+    { keys.panel, function() M.dashboard() end, "Task Workspaces" },
+    { keys.new, function() M.new_task() end, "New Task" },
+    { keys.agent, function() require("taskbay.terminal").toggle(true) end, "Agent: Start / Show / Hide" },
+    { keys.remote, function() M.toggle_remote() end, "Toggle the Issue Tracker" },
+  }) do
+    vim.keymap.set("n", map[1], function() if start() then map[2]() end end, { desc = map[3] })
+  end
+  -- Each stand-in replays itself once setup has defined the real command.
+  for _, name in ipairs({ "Taskbay", "TaskbayNew", "TaskbayImport", "TaskbayExport", "TaskbayReload", "TaskbayRemote", "TaskbayQuit" }) do
+    vim.api.nvim_create_user_command(name, function(opts)
+      if start() then vim.cmd(name .. (opts.args ~= "" and " " .. opts.args or "")) end
+    end, { nargs = "*", desc = "Taskbay (needs a Git repository)" })
+  end
+  vim.api.nvim_create_user_command("TaskbaySetup", M.install, { desc = "One-time setup of the coding agent" })
+  -- Wake up on :cd into a repository or on opening one of its files; the filesystem check
+  -- spares Git calls for buffers outside any repository.
+  vim.api.nvim_create_autocmd({ "DirChanged", "BufEnter" }, {
+    group = group,
+    callback = function() if vim.fs.root(0, ".git") then start(true) end end,
+  })
+end
+
 function M.setup()
-  core.setup()
   core.load()
   -- Context-bound keys exist (and are listed by which-key) only while they work:
   -- task keys need a task in the current tab or buffer, sending needs a live agent.

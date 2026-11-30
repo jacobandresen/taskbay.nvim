@@ -5,6 +5,11 @@
 **A harbour for coding agents in Neovim.** Write Markdown tasks, run each agent
 in its own Git worktree, and review and merge its changes.
 
+Taskbay is opinionated: it works in exactly one Git repository. Outside Git,
+or in a repository nested inside another, it waits: its keys and commands say
+what is missing, and it starts as soon as you `:cd` into a repository or
+open one of its files.
+
 ![taskbay demo: create tasks, run two agents, inspect a diff, and merge a task](demo/taskbay.gif)
 
 Agents are prompted to stay task-scoped, update checklists, run tests, and ask
