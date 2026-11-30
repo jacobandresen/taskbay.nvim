@@ -1097,7 +1097,8 @@ function M.setup()
       if event.event == "TabEnter" and _G.LazyVim then LazyVim.root.cache = {} end
       local workspace = M.current()
       if workspace then
-        if event.event == "TabEnter" then M.show(workspace) end
+        local job = M.jobs[workspace.id]
+        if event.event == "TabEnter" and job and not job.exited then M.show(workspace) end
         M.task(function() M.refresh(workspace) end)
       end
     end,
