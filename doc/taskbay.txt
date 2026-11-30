@@ -18,6 +18,11 @@ CONTENTS                                                     *taskbay-contents*
 taskbay runs coding agents side by side, each in its own Git worktree, branch
 and conversation. Write Markdown tasks, review diffs and choose what to merge.
 
+taskbay is opinionated: it works in exactly one Git repository. Outside Git,
+or in a repository nested inside another, it waits: its keys and commands say
+what is missing ("Taskbay requires an active Git repository."), and it
+starts as soon as you |:cd| into a repository or open one of its files.
+
 Requirements: Neovim 0.12+, Git, snacks.nvim, and a coding agent (the default
 driver runs pi; its extension needs npm once, see |:TaskbaySetup|). gh is
 optional, for the GitHub integration.

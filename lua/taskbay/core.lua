@@ -157,6 +157,73 @@ function M.root()
   return vim.fs.root(0, ".git") or vim.fn.getcwd()
 end
 
+-- text hard-wrapped to fit a notification: snacks.nvim draws them unwrapped and at most 40%
+-- of the editor wide, so long lines would be cut off on small screens. Paths too long for a
+-- line break after a "/".
+function M.fit(text)
+  local width = math.max(20, math.floor(vim.o.columns * 0.4) - 2)
+  local out = {}
+  for _, paragraph in ipairs(vim.split(text, "\n", { plain = true })) do
+    local line = ""
+    for word in paragraph:gmatch("%S+") do
+      while vim.fn.strdisplaywidth(word) > width do
+        if line ~= "" then out[#out + 1], line = line, "" end
+        local head = vim.fn.strcharpart(word, 0, width)
+        local slash = head:match(".*()/")
+        if slash and slash > 1 then head = head:sub(1, slash) end
+        out[#out + 1], word = head, word:sub(#head + 1)
+      end
+      if line == "" then
+        line = word
+      elseif vim.fn.strdisplaywidth(line .. " " .. word) <= width then
+        line = line .. " " .. word
+      else
+        out[#out + 1], line = line, word
+      end
+    end
+    out[#out + 1] = line
+  end
+  return table.concat(out, "\n")
+end
+
+-- Taskbay works in one unambiguous Git repository: the working tree around path (default:
+-- M.root()) that is not nested inside another. Returns its root, or nil and a friendly
+-- message saying what is missing and what to do about it.
+function M.scope(path)
+  if not path then
+    local ok, root = pcall(M.root)
+    path = ok and root or vim.fn.getcwd()
+  end
+  local function toplevel(dir)
+    local result = vim.system({ "git", "-C", dir, "rev-parse", "--show-toplevel" }, { text = true }):wait()
+    return result.code == 0 and M.real(vim.trim(result.stdout)) or nil
+  end
+  local home = function(p) return vim.fn.fnamemodify(p, ":~") end
+  local found, root = pcall(toplevel, path)
+  if not found then return nil, "Taskbay requires Git.\nThe git command was not found on your PATH." end
+  if not root then
+    local here = {}
+    for name in vim.fs.dir(path) do
+      if uv.fs_stat(vim.fs.joinpath(path, name, ".git")) then here[#here + 1] = name end
+    end
+    table.sort(here)
+    if #here > 1 then
+      return nil, "Taskbay requires exactly one Git repository, but " .. home(path) .. " holds " .. #here
+        .. " (" .. table.concat(vim.list_slice(here, 1, 4), ", ") .. (#here > 4 and ", …" or "") .. ").\n"
+        .. ":cd into the one to work on."
+    end
+    local hint = #here == 0 and (home(path) .. " is not inside one. :cd into a repository (or run git init) and try again.")
+      or (home(path) .. " is not one, but " .. here[1] .. "/ is: :cd " .. here[1] .. " and try again.")
+    return nil, "Taskbay requires an active Git repository.\n" .. hint
+  end
+  local outer = toplevel(vim.fs.dirname(root))
+  if outer then
+    return nil, "Taskbay requires exactly one Git repository, but " .. home(root) .. " is nested inside "
+      .. home(outer) .. ".\nOpen Neovim in a repository that is not nested."
+  end
+  return root
+end
+
 function M.read_json(path) return vim.json.decode(table.concat(vim.fn.readfile(path), "\n")) end
 
 local function directory(workspace) return M.settings().state_dir .. "/" .. workspace.id end
