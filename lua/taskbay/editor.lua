@@ -250,6 +250,12 @@ function M.publish(buf)
         error(update_error, 0)
       end
       info.title, info.body = title, body
+      info.issue = vim.tbl_extend("force", info.issue or {}, { title = title, body = body })
+      if info.fields then
+        local values = info.fields
+        info.issue.labels, info.issue.assignees, info.issue.milestone, info.issue.state, info.issue.relations =
+          values.labels, values.assignees, values.milestone, values.state, values.relations
+      end
       info.fields = nil -- pushed; the next Fields edit starts from the current issue
       core.write(baseline, vim.json.encode(info))
       if vim.api.nvim_buf_is_valid(buf) then vim.b[buf].taskbay_task = info end
