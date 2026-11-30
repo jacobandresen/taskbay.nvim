@@ -244,6 +244,7 @@ end
 local fields = {
   "id", "common", "repo", "host", "number", "title", "url", "path", "branch", "base_ref", "base_sha",
   "session", "session_file", "started", "source", "task_root", "task_file", "task_sha", "restarts", "finished",
+  "moved_from",
 }
 function M.save(workspace)
   local data = { version = 1 }
@@ -321,6 +322,30 @@ function M.unborn(repo)
     and M.run({ "git", "symbolic-ref", "--quiet", "HEAD" }, repo.root, true).code == 0
 end
 
+local function branch_exists(root, branch)
+  return M.run({ "git", "show-ref", "--verify", "--quiet", "refs/heads/" .. branch }, root, true).code == 0
+end
+
+-- The first unused "<stem>", "<stem>-2", ... worktree path in parent and its branch. The
+-- current path/branch (a rename) and own_branch (a branch being adopted) count as free.
+local function free_name(root, parent, target, common, current, own_branch)
+  local stem = tasks.stem(target)
+  parent = M.real(parent)
+  for n = 1, 100 do
+    local name = n == 1 and stem or (stem .. "-" .. n)
+    local path, branch = parent .. "/" .. name, tasks.branch(target, name)
+    local taken = false
+    for _, other in pairs(M.workspaces) do
+      if other.common == common and other ~= current and (other.path == path or other.branch == branch) then taken = true end
+    end
+    if not taken and (current and path == current.path or not uv.fs_lstat(path))
+      and ((current and branch == current.branch) or branch == own_branch or not branch_exists(root, branch)) then
+      return path, branch
+    end
+  end
+  error("No free worktree name for " .. stem, 0)
+end
+
 local function session_name(workspace) return (workspace.source == "local" and "task-" or "issue-") .. workspace.id end
 
 -- Number of changed paths in a worktree (a rename counts once), or nil and Git's error.
@@ -367,27 +392,33 @@ function M.prepare(repo, issue, ref, reuse, base_sha)
     return M.workspaces[id]
   end
   local sha = base_sha or assert(M.base(repo, ref), "Base ref does not resolve to a commit: " .. ref)
-  local branch = tasks.branch(target)
-  local path = tasks.worktree(repo, issue.number)
-  for _, existing in pairs(M.workspaces) do
-    assert(
-      existing.common ~= repo.common or (existing.branch ~= branch and existing.path ~= path),
-      "This branch/path belongs to a different issue repository; use a separate checkout"
-    )
-  end
-  local attached
+  target.title = issue.title
+  local path, branch, attached, owned
   for _, entry in ipairs(M.worktrees(repo.root)) do
-    if entry.branch == branch then attached = entry end
+    if entry.branch and tasks.owns_branch(target, entry.branch) then attached = entry end
   end
   if attached then
     assert(reuse, "Branch is already checked out at " .. attached.path)
     assert(not attached.locked, "Worktree is locked: " .. attached.path)
-    path = attached.path
+    path, branch = attached.path, attached.branch
   else
-    assert(not uv.fs_lstat(path), "Path already exists and is not the selected worktree: " .. path)
-    local exists = M.run({ "git", "show-ref", "--verify", "--quiet", "refs/heads/" .. branch }, repo.root, true)
-    if exists.code == 0 then
-      assert(reuse, "Branch already exists: " .. branch)
+    local prefix = tasks.branch(target, "")
+    for _, name in ipairs(vim.split(git(repo.root, "for-each-ref", "--format=%(refname:short)",
+      "refs/heads/" .. prefix:gsub("/$", "")), "\n", { trimempty = true })) do
+      if tasks.owns_branch(target, name) then owned = owned or name end
+    end
+    assert(not owned or reuse, "Branch already exists: " .. tostring(owned))
+    path, branch = free_name(repo.root, tasks.worktrees_dir(repo), target, repo.common, nil, owned)
+  end
+  for _, existing in pairs(M.workspaces) do
+    assert(
+      existing.common ~= repo.common or (existing.branch ~= branch and existing.path ~= M.real(path)),
+      "This branch/path belongs to a different issue repository; use a separate checkout"
+    )
+  end
+  if not attached then
+    if owned then
+      if owned ~= branch then git(repo.root, "branch", "-m", owned, branch) end
       git(repo.root, "worktree", "add", path, branch)
     else
       git(repo.root, "worktree", "add", "-b", branch, path, sha)
@@ -657,7 +688,17 @@ local function task_prompt(workspace, issue, agent)
     .. agent.delegation .. "\n"
 end
 
+-- A rename in progress (it yields on git) finishes before the worktree is used.
+local function settle_rename(workspace)
+  for _ = 1, 600 do
+    if not workspace.renaming then return end
+    M.sleep(50)
+  end
+  error(tasks.label(workspace) .. "'s worktree rename did not finish; try again", 0)
+end
+
 function M.start(workspace, issue)
+  settle_rename(workspace)
   M.validate(workspace)
   local existing = M.jobs[workspace.id]
   if existing and not existing.exited then return M.show(workspace) end
@@ -745,6 +786,7 @@ function M.start(workspace, issue)
           if M.jobs[workspace.id] == job then
             M.unlock(workspace)
             M.changed()
+            M.task(function() M.refresh(workspace) end)
           end
         end)
       end,
@@ -781,12 +823,23 @@ function M.start(workspace, issue)
   end, 5000)
   M.show(workspace)
   M.changed()
-  if update then
-    -- Resumed after the task file changed: tell the conversation once the agent reports it is ready.
+  local moved = workspace.moved_from
+  if update or moved then
+    -- Resumed after the task file changed or the worktree moved: tell the conversation once
+    -- the agent reports it is ready.
     local deadline = uv.now() + 30000
     local function ready()
       if M.jobs[workspace.id] ~= job or job.exited then return end
-      if job.sequence then return send_update(workspace, update) end
+      if job.sequence then
+        if moved then
+          M.paste(workspace, "This task's worktree moved from " .. moved .. " to " .. workspace.path
+            .. " (branch " .. workspace.branch .. "). Use paths under the new worktree from now on.", not update)
+          workspace.moved_from = nil
+          M.save(workspace)
+        end
+        if update then send_update(workspace, update) end
+        return
+      end
       if uv.now() < deadline then vim.defer_fn(ready, 100) end
     end
     ready()
@@ -805,14 +858,17 @@ function M.stop_wait(workspace, job)
 end
 
 -- Another editor's agent owns the workspace: its owner.json names a live process with another token.
-local function assert_not_external(workspace, action)
+local function external(workspace)
   local job = M.jobs[workspace.id]
-  if job and not job.exited then return end
+  if job and not job.exited then return false end
   local path = directory(workspace) .. "/owner.json"
-  if not uv.fs_stat(path) then return end
+  if not uv.fs_stat(path) then return false end
   local ok, owner = pcall(M.read_json, path)
-  assert(not (ok and type(owner) == "table" and owner.token ~= token and (alive(owner.pid) or alive(owner.job_pid))),
-    "Another Neovim runs " .. tasks.label(workspace) .. "'s agent; " .. action .. " it there")
+  return ok and type(owner) == "table" and owner.token ~= token and (alive(owner.pid) or alive(owner.job_pid))
+end
+local function assert_not_external(workspace, action)
+  settle_rename(workspace)
+  assert(not external(workspace), "Another Neovim runs " .. tasks.label(workspace) .. "'s agent; " .. action .. " it there")
 end
 
 -- Start a new conversation from the current task, keeping the worktree.
@@ -1106,9 +1162,99 @@ local function refresh_local(workspace)
   end
 end
 
+local function under(name, root) return name == root or name:sub(1, #root + 1) == root .. "/" end
+
+-- Point the saved agent session at the moved worktree: pi resumes in its header's cwd.
+local function move_session(workspace, old_path)
+  local file = workspace.session_file
+  if not file or not uv.fs_stat(file) then return end
+  local lines = vim.fn.readfile(file, "b")
+  local ok, header = pcall(vim.json.decode, lines[1] or "")
+  if not ok or type(header) ~= "table" or header.type ~= "session" or type(header.cwd) ~= "string"
+    or M.real(header.cwd) ~= old_path then
+    return
+  end
+  header.cwd = workspace.path
+  lines[1] = vim.json.encode(header)
+  M.write(file, table.concat(lines, "\n"))
+end
+
+-- Keep the worktree directory and branch named after the task ("3-add-a-farewell-function"):
+-- after a title change, and for worktrees made before names had titles. Waits while an agent
+-- runs, another editor owns the task or a file under the worktree has unsaved changes.
+local renaming = false
+function M.rename(workspace)
+  -- Only Taskbay's own <repo>-worktrees/ entries; adopted worktrees elsewhere keep their place.
+  if renaming or not vim.fs.basename(vim.fs.dirname(workspace.path)):find("%-worktrees$")
+    or not uv.fs_stat(workspace.path) then
+    return
+  end
+  local job = M.jobs[workspace.id]
+  if (job and not job.exited) or external(workspace) or not pcall(M.validate, workspace) then return end
+  local old_path, old_branch = workspace.path, workspace.branch
+  local function busy()
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified and under(vim.api.nvim_buf_get_name(buf), old_path) then
+        return true
+      end
+    end
+    local now = M.jobs[workspace.id]
+    return now and not now.exited
+  end
+  if busy() then return end
+  renaming, workspace.renaming = true, true
+  local ok, err = pcall(function()
+    local root
+    for _, entry in ipairs(M.worktrees(old_path)) do root = root or entry.path end
+    local path, branch = free_name(root, vim.fs.dirname(old_path), workspace, workspace.common, workspace)
+    if (path == old_path and branch == old_branch) or busy() then return end
+    if branch ~= old_branch then git(root, "branch", "-m", old_branch, branch) end
+    if path ~= old_path then
+      local moved, move_error = pcall(git, root, "worktree", "move", old_path, path)
+      if not moved then
+        if branch ~= old_branch then M.run({ "git", "branch", "-m", branch, old_branch }, root, true) end
+        error(move_error, 0)
+      end
+    end
+    workspace.path, workspace.branch = M.real(path), branch
+    if path ~= old_path then
+      workspace.moved_from = workspace.started and (workspace.moved_from or old_path) or nil
+      move_session(workspace, old_path)
+    end
+    M.save(workspace)
+    if path == old_path then return end
+    for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+      if vim.t[tab].taskbay_workspace == workspace.id then
+        vim.api.nvim_win_call(vim.api.nvim_tabpage_get_win(tab), function()
+          vim.api.nvim_cmd({ cmd = "tcd", args = { workspace.path }, magic = { file = false } }, {})
+        end)
+      end
+    end
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      local name = vim.api.nvim_buf_get_name(buf)
+      if vim.bo[buf].buftype == "" and under(name, old_path) then
+        vim.api.nvim_buf_call(buf, function()
+          vim.cmd("silent keepalt file " .. vim.fn.fnameescape(workspace.path .. name:sub(#old_path + 1)))
+          -- Same content; clears the "not edited" state so plain :w keeps working.
+          if vim.api.nvim_buf_is_loaded(buf) and uv.fs_stat(vim.api.nvim_buf_get_name(buf)) then
+            vim.cmd("silent noautocmd write!")
+          end
+        end)
+      end
+    end
+    if _G.LazyVim then LazyVim.root.cache = {} end
+    notify("Moved " .. tasks.label(workspace) .. "'s worktree to " .. workspace.path, vim.log.levels.INFO)
+  end)
+  renaming, workspace.renaming = false, nil
+  M.changed()
+  if not ok then notify("Cannot rename " .. tasks.label(workspace) .. "'s worktree: " .. tostring(err), vim.log.levels.WARN) end
+end
+
 function M.refresh(workspace)
   if not uv.fs_stat(workspace.path) then return end
   refresh_local(workspace)
+  M.rename(workspace)
+  if not uv.fs_stat(workspace.path) then return end
   -- A refresh requested while one runs (e.g. an agent settling) must not be dropped:
   -- the running one may have read the worktree before the agent's last write.
   if workspace.refreshing then

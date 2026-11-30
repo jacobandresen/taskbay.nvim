@@ -6,6 +6,12 @@ local H = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
 local repo, release, sh, lua, keys, wait_for, pick, step, agents, boot =
   H.repo, H.release, H.sh, H.lua, H.keys, H.wait_for, H.pick, H.step, H.agents, H.boot
 
+-- A task's worktree: <repo>-worktrees/<number>-<slugified title>.
+local function worktree(number)
+  return assert(vim.fn.glob(repo .. "-worktrees/" .. number .. "-*", false, true)[1], "No worktree for task " .. number)
+end
+local function in_worktree(cwd, number) return vim.fs.basename(cwd) == vim.fs.basename(worktree(number)) end
+
 local tasks = {
   { title = "Add a farewell function", body = "Add farewell() next to greet() in app.py." },
   { title = "Document the greeting API", body = "Describe greet() in README.md." },
@@ -102,7 +108,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   assert(#started == 3, vim.inspect(started))
   local seen_cwd, seen_pid = {}, {}
   for _, event in ipairs(started) do
-    local number = tonumber(event.cwd:match("task%-(%d+)$"))
+    local number = tonumber(event.cwd:match("/(%d+)%-[^/]*$"))
     assert(number and tasks[number], "Agent must run in a task worktree: " .. event.cwd)
     assert(not seen_cwd[event.cwd] and not seen_pid[event.pid], "Each task needs its own process and worktree")
     seen_cwd[event.cwd], seen_pid[event.pid] = true, true
@@ -114,7 +120,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     end
     assert(vim.tbl_contains(event.args, "Implement the attached task."), "The task is submitted on start")
     assert(not vim.tbl_contains(event.args, "--model"), "New tasks use pi-agent's default model")
-    assert(sh({ "git", "branch", "--show-current" }, event.cwd) == "task/" .. number)
+    assert(sh({ "git", "branch", "--show-current" }, event.cwd) == "task/" .. vim.fs.basename(event.cwd))
   end
   lua([[
     local core = require("taskbay.core")
@@ -212,7 +218,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     return true
   ]], 10000)
   for number = 1, 3 do
-    local result = table.concat(vim.fn.readfile(repo .. "-worktrees/task-" .. number .. "/AGENT_RESULT.md"), "\n")
+    local result = table.concat(vim.fn.readfile(worktree(number) .. "/AGENT_RESULT.md"), "\n")
     assert(result:find(tasks[number].title, 1, true), result)
   end
   assert(not uv.fs_stat(repo .. "/AGENT_RESULT.md"), "Agents must not write to the main checkout")
@@ -290,7 +296,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   wait_for("Saving a started task points to restart", [[
     return _G.e2e_messages[#_G.e2e_messages]:find("R restarts project/1-add-a-farewell-function", 1, true) ~= nil
   ]])
-  vim.fn.writefile({ "work from the first conversation" }, repo .. "-worktrees/task-1/kept-work.txt")
+  vim.fn.writefile({ "work from the first conversation" }, worktree(1) .. "/kept-work.txt")
   local old_job = lua("return e2e.job(1).channel")
   keys("<Space>aw")
   wait_for("Panel", "return e2e.dashboard_row(1) ~= nil")
@@ -318,12 +324,12 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   for _, event in ipairs(agents()) do
     if event.event == "started" then restarted = event end
   end
-  assert(restarted.event == "started" and restarted.cwd:match("task%-1$") and not restarted.resumed, vim.inspect(restarted))
+  assert(restarted.event == "started" and in_worktree(restarted.cwd, 1) and not restarted.resumed, vim.inspect(restarted))
   assert(restarted.prompt:find("Also add a goodbye() alias.", 1, true), "The restart sends the edited description")
   assert(restarted.prompt:find("previous conversation already worked", 1, true),
     "The restarted prompt tells pi to pick up the worktree's existing work")
   assert(restarted.args[vim.fn.index(restarted.args, "--session-id") + 2]:match("%-r1$"), "A fresh session id")
-  assert(uv.fs_stat(repo .. "-worktrees/task-1/kept-work.txt"), "Restarting keeps the worktree's changes")
+  assert(uv.fs_stat(worktree(1) .. "/kept-work.txt"), "Restarting keeps the worktree's changes")
   keys("<C-\\><C-n>")
 
   step("stop task 2 from the dashboard, then start the queued task 4")
@@ -338,7 +344,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     return e2e.job(2).exited and core.status(workspace) == "stopped" and e2e.live() == 2
       and not vim.uv.fs_stat(core.directory(workspace) .. "/owner.json")
   ]])
-  assert(uv.fs_stat(repo .. "-worktrees/task-2/AGENT_RESULT.md"), "Stopping keeps the agent's work")
+  assert(uv.fs_stat(worktree(2) .. "/AGENT_RESULT.md"), "Stopping keeps the agent's work")
   keys("<Esc><Space>aw")
   wait_for("Dashboard", "return e2e.dashboard_row(4) ~= nil")
   wait_for("The panel lists task 4", "return e2e.dashboard_row(4) ~= nil")
@@ -348,7 +354,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     local job = e2e.job(4)
     return job ~= nil and not job.exited and job.outcome == "success" and e2e.live() == 3
   ]], 10000)
-  assert(not uv.fs_stat(repo .. "-worktrees/task-4/AGENT_RESULT.md"), "The scripted agent was told to change nothing")
+  assert(not uv.fs_stat(worktree(4) .. "/AGENT_RESULT.md"), "The scripted agent was told to change nothing")
   wait_for("A settled agent that changed nothing is flagged", [[
     local core = require("taskbay.core")
     return core.status(e2e.by_number(4)) == "no changes" and core.status(e2e.by_number(3)) == "idle"
@@ -401,7 +407,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   for _, event in ipairs(agents()) do
     if event.event == "started" and event.resumed then resumed = event end
   end
-  assert(resumed and resumed.cwd:match("task%-2$") and resumed.prompt == "", "Resume without replaying the task")
+  assert(resumed and in_worktree(resumed.cwd, 2) and resumed.prompt == "", "Resume without replaying the task")
 
   step(":TaskbayQuit stops every agent and keeps worktrees")
   local pids = {}
@@ -428,7 +434,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     assert(vim.wait(2000, function() return not uv.kill(pid, 0) end, 25), "pi process " .. pid .. " survived :TaskbayQuit")
   end
   for number = 1, 3 do
-    assert(uv.fs_stat(repo .. "-worktrees/task-" .. number .. "/AGENT_RESULT.md"), "Worktree " .. number .. " kept")
+    assert(uv.fs_stat(worktree(number) .. "/AGENT_RESULT.md"), "Worktree " .. number .. " kept")
   end
 
   step("a new editor restores every workspace without starting agents")
@@ -477,7 +483,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     return job ~= nil and not job.exited and job.sequence ~= nil and require("taskbay.core").current() == e2e.by_number(3)
   ]])
   local last = agents()[#agents()]
-  assert(last.event == "started" and last.resumed and last.cwd:match("task%-3$") and last.prompt == "",
+  assert(last.event == "started" and last.resumed and in_worktree(last.cwd, 3) and last.prompt == "",
     "Resume the saved session after a restart: " .. vim.inspect(last))
   assert(last.args[vim.fn.index(last.args, "--session") + 2]:find("session.jsonl", 1, true))
   lua("require('taskbay.core').stop(e2e.by_number(3))")
@@ -500,7 +506,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     return workspace.finished ~= nil and core.status(workspace) == "finished"
   ]], 15000)
   assert(uv.fs_stat(repo .. "/AGENT_RESULT.md"), "The finished task's work lands in the main checkout")
-  assert(uv.fs_stat(repo .. "-worktrees/task-3/AGENT_RESULT.md"), "Finishing keeps the worktree")
+  assert(uv.fs_stat(worktree(3) .. "/AGENT_RESULT.md"), "Finishing keeps the worktree")
   keys("<Esc><Space>aw")
   wait_for("The finished task is flagged in the dashboard, sorted last", [[
     local row3 = e2e.dashboard_row(3)

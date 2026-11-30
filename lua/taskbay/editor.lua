@@ -19,6 +19,7 @@ local function refresh(target, title)
     if identity(workspace) == identity(target) then
       workspace.title = core.clean(title)
       core.save(workspace)
+      core.task(function() core.refresh(workspace) end) -- renames the worktree after the title
     end
   end
   core.changed()

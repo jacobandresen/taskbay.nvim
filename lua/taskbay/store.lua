@@ -60,13 +60,22 @@ function M.label(target)
   end
   return target.repo .. (kind == "local" and "/task-" or "#") .. id(target)
 end
-function M.branch(target)
-  return (source(target) == "local" and "task/" or "issue/") .. id(target)
+-- Worktree directory and branch name: the ID, then the slugified title ("3-add-a-farewell-function").
+function M.stem(target)
+  local title = vim.trim(target.title or "")
+  if title == "" then return id(target) end
+  return id(target) .. "-" .. slug(title):sub(1, 40):gsub("%-+$", "")
 end
-function M.worktree(repo, number)
-  return vim.fs.dirname(repo.root) .. "/" .. vim.fs.basename(repo.root) .. "-worktrees/"
-    .. (source(repo) == "local" and "task-" or "") .. id({ number = number })
+local function branch_prefix(target) return source(target) == "local" and "task/" or "issue/" end
+function M.branch(target, name) return branch_prefix(target) .. (name or M.stem(target)) end
+-- Whether a branch is this task's: task/3 (before titles were added) or task/3-<anything>.
+function M.owns_branch(target, branch)
+  local prefix, number = branch_prefix(target), id(target)
+  if branch:sub(1, #prefix) ~= prefix then return false end
+  local rest = branch:sub(#prefix + 1)
+  return rest == number or rest:sub(1, #number + 1) == number .. "-"
 end
+function M.worktrees_dir(repo) return vim.fs.dirname(repo.root) .. "/" .. vim.fs.basename(repo.root) .. "-worktrees" end
 
 -- The Git side of a repository: its primary checkout and common Git directory.
 function M.checkout(root)

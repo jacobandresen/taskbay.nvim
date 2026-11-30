@@ -61,7 +61,8 @@ local repo, sh, lua, keys, wait_for, pick, step = H.repo, H.sh, H.lua, H.keys, H
 local timeout = tonumber(vim.env.PI_REAL_TIMEOUT or "1800") * 1000
 local words = { "alpha", "bravo", "charlie" }
 local max_followups = tonumber(vim.env.PI_REAL_FOLLOWUPS or "2")
-local function result_path(number) return repo .. "-worktrees/task-" .. number .. "/result-" .. number .. ".txt" end
+local function worktree(number) return vim.fn.glob(repo .. "-worktrees/" .. number .. "-*", false, true)[1] or "" end
+local function result_path(number) return worktree(number) .. "/result-" .. number .. ".txt" end
 local function read(path) return uv.fs_stat(path) and vim.trim(table.concat(vim.fn.readfile(path), "\n")) or nil end
 
 H.run("taskbay real: three tasks implemented concurrently by local " .. wanted, function()
@@ -171,7 +172,7 @@ H.run("taskbay real: three tasks implemented concurrently by local " .. wanted, 
       number, number, word, vim.inspect(content)) .. H.messages())
     for other = 1, 3 do
       if other ~= number then
-        assert(not uv.fs_stat(repo .. "-worktrees/task-" .. number .. "/result-" .. other .. ".txt"),
+        assert(not uv.fs_stat(worktree(number) .. "/result-" .. other .. ".txt"),
           "Task " .. number .. " did another task's work")
       end
     end
