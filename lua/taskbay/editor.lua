@@ -159,11 +159,13 @@ function M.follow_rename(buf, target)
   vim.schedule(function()
     if not vim.api.nvim_buf_is_valid(buf) then return end
     vim.b[buf].taskbay_renaming = true
-    vim.api.nvim_buf_call(buf, function()
+    -- A failed write must not leave the flag set: later saves would skip rename and refresh.
+    local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
       vim.cmd("silent keepalt file " .. vim.fn.fnameescape(path))
       vim.cmd("silent write!") -- same content; clears the "not edited" state so plain :w keeps working
     end)
     vim.b[buf].taskbay_renaming = false
+    if not ok then vim.notify("Cannot save renamed task file: " .. tostring(err), vim.log.levels.ERROR) end
   end)
   vim.notify("Renamed task file to " .. name, vim.log.levels.INFO)
 end

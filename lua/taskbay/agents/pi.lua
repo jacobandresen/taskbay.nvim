@@ -54,8 +54,8 @@ end
 function M.env(status_file, run) return { NVIM_PI_STATUS = status_file, NVIM_PI_RUN = run } end
 
 function M.session_matches(file, workspace)
-  local header = vim.json.decode(vim.fn.readfile(file, "", 1)[1] or "")
-  return header.type == "session" and type(header.cwd) == "string"
+  local ok, header = pcall(vim.json.decode, vim.fn.readfile(file, "", 1)[1] or "")
+  return ok and type(header) == "table" and header.type == "session" and type(header.cwd) == "string"
     and core().real(header.cwd) == workspace.path and header.id == workspace.session
 end
 
@@ -71,9 +71,15 @@ M.delegation = "If explicitly asked to delegate, use pi-subagents in the foregro
   .. "the current cwd, an explicit provider/model ID matching your active session model, "
   .. "and no managed worktree. Do not start background or external agents."
 
+local installing = false
 function M.install()
   assert(vim.fn.executable("npm") == 1, "npm is required to install pi-subagents")
-  local result = core().run({ "npm", "ci", "--ignore-scripts", "--omit=dev" }, M.dir)
+  -- Two npm ci runs in one directory corrupt node_modules.
+  assert(not installing, "The pi extension is already being installed")
+  installing = true
+  local ok, result = pcall(core().run, { "npm", "ci", "--ignore-scripts", "--omit=dev" }, M.dir, false, nil, core().long)
+  installing = false
+  if not ok then error(result, 0) end
   return "Pinned pi-subagents installed.\n" .. vim.trim(result.stdout)
 end
 

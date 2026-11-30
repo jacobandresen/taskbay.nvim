@@ -4,6 +4,29 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-11-30
+
+Hardening against races and error states ([#58](https://github.com/jacobandresen/taskbay.nvim/issues/58)).
+
+### Fixed
+
+- Git commands that change the repository (worktree add/move/remove, commit, merge), GitHub edits and issue creation, and the pi extension install now time out after 10 minutes instead of 30 seconds, so slow hooks and large checkouts aren't cut off halfway.
+- Running `:TaskbaySetup` again while an install is already running is refused.
+- When panel reloads overlap, an older reload no longer replaces the newer one's rows.
+- A coroutine that was still holding a task when the task was deleted can no longer write its state files back.
+- Renaming a task file can no longer silently replace another task file that appeared under the new name at the same moment.
+- Deleting a task wipes its agent's hidden terminal buffer instead of leaking it.
+- If Neovim cannot create the status watcher, starting an agent now fails cleanly instead of crashing and leaving a dead job behind.
+- An updated task description or worktree-move notice that could not reach an agent that had just exited is sent again on the next resume instead of being marked as delivered.
+- Starting a new task twice in quick succession no longer creates a second worktree and branch (`N-title-2`); the second start waits for the first.
+- A refresh whose worktree vanished mid-way (deleted or moved) no longer stalls every later refresh of that task.
+- A title rename no longer moves a worktree while it is being started, restarted, finished or deleted.
+- State and lock files are written completely or not at all, and failed writes leave no temporary files behind.
+- A failed save after a task file rename no longer disables later rename handling; a malformed pi session header reports a mismatch instead of a JSON error; `:TaskbayQuit` tolerates tasks deleted while it waits.
+- A task-creation or lock-recovery lock left behind by a crash is replaced after a few seconds instead of blocking forever.
+- Calling setup again no longer starts another key-mapping poll or leaves the earlier setup's context keys mapped forever, and a failing poll reports once instead of every two seconds.
+- The pi extension still loads with an unreadable status file, and a failed status write no longer disrupts the agent.
+
 ## [0.1.10] - 2026-11-30
 
 ### Fixed
@@ -102,6 +125,7 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 First release.
 
+[0.1.11]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.7...v0.1.8

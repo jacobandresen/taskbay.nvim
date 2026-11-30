@@ -191,7 +191,7 @@ providers["local"] = {
     local directory = task_directory(repo)
     vim.fn.mkdir(directory, "p")
     local lock_path = directory .. "/.create.lock"
-    local lock = assert(vim.uv.fs_open(lock_path, "wx", 384),
+    local lock = assert(core().exclusive(lock_path),
       "Task creation is locked; retry or inspect " .. lock_path)
     local ok, item = pcall(function()
       local files = task_files(repo)
@@ -226,8 +226,16 @@ function M.rename(target)
   local name = old:match("^(%d+)") .. "-" .. slug(task.title) .. ".md"
   if name == old then return old end
   local destination = vim.fs.dirname(path) .. "/" .. name
-  assert(not vim.uv.fs_lstat(destination), "Cannot rename task: " .. destination .. " already exists")
-  assert(vim.uv.fs_rename(path, destination))
+  -- link fails atomically when the name is taken; rename would silently replace another task.
+  local linked, _, code = vim.uv.fs_link(path, destination)
+  assert(code ~= "EEXIST", "Cannot rename task: " .. destination .. " already exists")
+  if linked then
+    assert(vim.uv.fs_unlink(path))
+  else
+    -- Filesystems without hard links fall back to check-then-rename.
+    assert(not vim.uv.fs_lstat(destination), "Cannot rename task: " .. destination .. " already exists")
+    assert(vim.uv.fs_rename(path, destination))
+  end
   return name, old
 end
 

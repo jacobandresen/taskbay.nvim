@@ -670,4 +670,63 @@ vim.wait(3000, function()
   end
   return true
 end, 10)
+T.case("concurrent prepares share one worktree; a refresh whose Git cannot spawn recovers", function()
+  local tasks = require("taskbay.store")
+  local repository = T.create_repository("hardening")
+  local task = tasks.create(repository, "Race me")
+  local first, second
+  core.task(function() first = core.prepare(repository, task, "main", true) end)
+  core.task(function() second = core.prepare(repository, task, "main", true) end)
+  assert(vim.wait(10000, function() return first ~= nil and second ~= nil end, 10), table.concat(messages, "\n"))
+  assert(first == second, "Both starts must get the same workspace")
+  local worktrees = 0
+  for _ in vim.fs.dir(vim.fs.dirname(first.path)) do worktrees = worktrees + 1 end
+  assert(worktrees == 1, "A second concurrent prepare must not create another worktree")
+
+  local run = core.run
+  core.run = function() error("ENOENT: no such file or directory (cwd)", 0) end
+  await(function() core.refresh(first) end)
+  core.run = run
+  assert(not first.refreshing and first.files == nil, "A failed spawn must not leave the refresh running")
+  write(first.path .. "/new.txt", { "change" })
+  await(function() core.refresh(first) end)
+  assert(first.files == 1, "Later refreshes must count again")
+end)
+
+T.case("an update for an agent whose channel already closed stays pending", function()
+  local workspace = { id = "closed-channel", task_sha = "old" }
+  core.jobs[workspace.id] = { channel = 999999, buf = -1 }
+  assert(core.paste(workspace, "text", true) == false, "A closed channel is reported, not thrown")
+  core.jobs[workspace.id] = nil
+end)
+
+T.case("failed writes leave no temporary files; renames work without hard links", function()
+  local dir = vim.fn.tempname()
+  local target = dir .. "/state.json"
+  local function leftovers()
+    local count = 0
+    for name in vim.fs.dir(dir) do if name:find("%.tmp$") then count = count + 1 end end
+    return count
+  end
+  local fs_write = vim.uv.fs_write
+  vim.uv.fs_write = function() return 0 end
+  local ok, err = pcall(core.write, target, "data")
+  vim.uv.fs_write = fs_write
+  assert(not ok and err:find("incomplete write", 1, true), tostring(err))
+  vim.fn.mkdir(target .. "/occupied", "p")
+  assert(not pcall(core.write, target, "data"), "Renaming onto a non-empty directory fails")
+  assert(leftovers() == 0, "Failed writes must remove their temporary file")
+
+  local tasks = require("taskbay.store")
+  local repository = T.create_repository("nolink")
+  local task = tasks.create(repository, "Linked")
+  local path = tasks.file(task)
+  vim.fn.writefile({ "# Unlinked", "", "Body" }, path)
+  local fs_link = vim.uv.fs_link
+  vim.uv.fs_link = function() return nil, "ENOTSUP: operation not supported", "ENOTSUP" end
+  local name = tasks.rename(task)
+  vim.uv.fs_link = fs_link
+  assert(name:find("unlinked", 1, true) and not vim.uv.fs_stat(path), name)
+end)
+
 T.done("taskbay core: routing, Git scopes, lifecycle, context, stop/resume and dashboard passed")

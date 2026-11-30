@@ -82,10 +82,13 @@ function M.task(fn)
   return thread
 end
 
-function M.run(argv, cwd, optional, stdin)
+-- timeout (ms, default 30 s) kills a hung command; commands that change repositories get longer:
+-- a pre-commit hook or a large checkout killed half-way leaves locks and partial state behind.
+M.long = 600000
+function M.run(argv, cwd, optional, stdin, timeout)
   local thread = coroutine.running()
   assert(thread, "Taskbay commands must run inside task()")
-  local process = vim.system(argv, { cwd = cwd, timeout = 30000, stdin = stdin }, function(result)
+  local process = vim.system(argv, { cwd = cwd, timeout = timeout or 30000, stdin = stdin }, function(result)
     vim.schedule(function() resume(thread, result) end)
   end)
   local result = coroutine.yield()
@@ -131,6 +134,9 @@ local function git(root, ...)
   return result.stdout
 end
 M.git = git
+local function git_long(root, ...)
+  return M.run(vim.list_extend({ "git", "--no-pager" }, { ... }), root, false, nil, M.long).stdout
+end
 
 function M.real(path)
   local canonical, err = uv.fs_realpath(path)
@@ -226,19 +232,44 @@ end
 
 function M.read_json(path) return vim.json.decode(table.concat(vim.fn.readfile(path), "\n")) end
 
+-- Create path exclusively (a short-lived lock file) and return its descriptor, or nil and the error.
+-- The holders of these locks never yield, so one older than a few seconds was left by a crash
+-- and is replaced instead of blocking every later attempt.
+function M.exclusive(path)
+  local fd, err, name = uv.fs_open(path, "wx", 384)
+  if fd or name ~= "EEXIST" then return fd, err end
+  local stat = uv.fs_stat(path)
+  if not stat or os.time() - stat.mtime.sec <= 10 then return nil, err end
+  uv.fs_unlink(path)
+  return uv.fs_open(path, "wx", 384)
+end
+
 local function directory(workspace) return M.settings().state_dir .. "/" .. workspace.id end
 M.directory = directory
 
-function M.write(path, data)
-  vim.fn.mkdir(vim.fs.dirname(path), "p", 448)
+-- Writes data to a temporary file next to path and returns its name; a failed or short
+-- write removes it and raises.
+local function write_temporary(path, data)
   local temporary = path .. "." .. token .. ".tmp"
   local fd, err = uv.fs_open(temporary, "w", 384)
   assert(fd, err)
-  local ok, write_err = uv.fs_write(fd, data, 0)
+  local written, write_err = uv.fs_write(fd, data, 0)
   uv.fs_close(fd)
-  assert(ok, write_err)
+  if written ~= #data then
+    uv.fs_unlink(temporary)
+    error("Cannot write " .. path .. ": " .. tostring(write_err or "incomplete write"), 0)
+  end
+  return temporary
+end
+
+function M.write(path, data)
+  vim.fn.mkdir(vim.fs.dirname(path), "p", 448)
+  local temporary = write_temporary(path, data)
   local renamed, rename_err = uv.fs_rename(temporary, path)
-  assert(renamed, rename_err)
+  if not renamed then
+    uv.fs_unlink(temporary)
+    error(rename_err, 0)
+  end
 end
 
 local fields = {
@@ -247,6 +278,8 @@ local fields = {
   "moved_from",
 }
 function M.save(workspace)
+  -- A coroutine still holding a deleted workspace must not bring its state back.
+  if workspace.deleted then return end
   local data = { version = 1 }
   for _, field in ipairs(fields) do
     data[field] = workspace[field]
@@ -369,6 +402,7 @@ local function close_watcher(job)
   end
 end
 
+local preparing, create = {}, nil
 function M.prepare(repo, issue, ref, reuse, base_sha)
   M.load()
   assert(repo.source == "local" or M.settings().remote_enabled,
@@ -387,10 +421,25 @@ function M.prepare(repo, issue, ref, reuse, base_sha)
   local key = repo.source == "local" and tasks.identity(target)
     or (repo.host .. "/" .. repo.repo .. "\0" .. issue.number)
   local id = vim.fn.sha256(repo.common .. "\0" .. key):sub(1, 24)
+  -- A second start of the same task while the first still creates its worktree waits for it,
+  -- instead of picking the next free name and leaking a duplicate worktree and branch.
+  for _ = 1, 600 do
+    if not preparing[id] then break end
+    M.sleep(50)
+  end
+  assert(not preparing[id], tasks.label(target) .. " is still being prepared; try again")
   if M.workspaces[id] then
     M.validate(M.workspaces[id])
     return M.workspaces[id]
   end
+  preparing[id] = true
+  local ok, result = pcall(create, repo, issue, ref, reuse, base_sha, target, id)
+  preparing[id] = nil
+  if not ok then error(result, 0) end
+  return result
+end
+
+create = function(repo, issue, ref, reuse, base_sha, target, id)
   local sha = base_sha or assert(M.base(repo, ref), "Base ref does not resolve to a commit: " .. ref)
   target.title = issue.title
   local path, branch, attached, owned
@@ -419,9 +468,9 @@ function M.prepare(repo, issue, ref, reuse, base_sha)
   if not attached then
     if owned then
       if owned ~= branch then git(repo.root, "branch", "-m", owned, branch) end
-      git(repo.root, "worktree", "add", path, branch)
+      git_long(repo.root, "worktree", "add", path, branch)
     else
-      git(repo.root, "worktree", "add", "-b", branch, path, sha)
+      git_long(repo.root, "worktree", "add", "-b", branch, path, sha)
     end
   end
   local workspace = {
@@ -533,11 +582,7 @@ function M.lock(workspace, run)
   -- The lock appears with its content in one step: written to a temporary file, then linked into
   -- place. The link fails when owner.json exists, like an exclusive create.
   local function acquire()
-    local temporary = path .. "." .. token .. ".tmp"
-    local fd = assert(uv.fs_open(temporary, "w", 384))
-    local written, err = uv.fs_write(fd, vim.json.encode({ token = token, run = run, pid = vim.fn.getpid() }), 0)
-    uv.fs_close(fd)
-    assert(written, err)
+    local temporary = write_temporary(path, vim.json.encode({ token = token, run = run, pid = vim.fn.getpid() }))
     local linked = uv.fs_link(temporary, path)
     uv.fs_unlink(temporary)
     return linked ~= nil
@@ -553,7 +598,7 @@ function M.lock(workspace, run)
   )
   local recovery_path = path .. ".recovery"
   local guard =
-    assert(uv.fs_open(recovery_path, "wx", 384), "Another editor is recovering this workspace: " .. recovery_path)
+    assert(M.exclusive(recovery_path), "Another editor is recovering this workspace: " .. recovery_path)
   local recovered, recover_error = pcall(function()
     assert(abandoned(path), "Workspace owner changed during recovery; inspect before retrying")
     assert(uv.fs_unlink(path))
@@ -638,7 +683,8 @@ end
 local function send_update(workspace, task)
   local text = "The task description was updated. Updated task:\n\n# " .. task.title .. "\n\n" .. task.body
     .. "\n\nContinue with the updated task in this worktree; keep work that still applies."
-  M.paste(workspace, text, true)
+  -- Unsent, the old hash stays so the next resume sends the update again.
+  if not M.paste(workspace, text, true) then return end
   workspace.task_sha = M.task_hash(task)
   M.save(workspace)
   notify("Sent the updated task to " .. tasks.label(workspace), vim.log.levels.INFO)
@@ -655,15 +701,17 @@ end
 
 -- Bracketed paste of text into a task's agent; a truthy submit adds Enter after a
 -- short delay so the agent receives the paste first.
+-- Returns whether the text was sent. The channel closes before on_exit marks the job exited.
 function M.paste(workspace, text, submit)
   local job = M.jobs[workspace.id]
-  if not job or job.exited then return end
-  vim.api.nvim_chan_send(job.channel, require("taskbay.terminal").bracketed(text))
+  if not job or job.exited then return false end
+  if not pcall(vim.api.nvim_chan_send, job.channel, require("taskbay.terminal").bracketed(text)) then return false end
   if submit then
     vim.defer_fn(function()
-      if M.jobs[workspace.id] == job and not job.exited then vim.api.nvim_chan_send(job.channel, "\r") end
+      if M.jobs[workspace.id] == job and not job.exited then pcall(vim.api.nvim_chan_send, job.channel, "\r") end
     end, 150)
   end
+  return true
 end
 
 local function task_prompt(workspace, issue, agent)
@@ -748,7 +796,16 @@ function M.start(workspace, issue)
   local job = { buf = buf, run = run, activity = "starting", argv = argv }
   M.jobs[workspace.id] = job
   local status_file = directory(workspace) .. "/" .. run .. ".json"
-  job.watcher = uv.new_fs_event()
+  local function fail(message)
+    close_watcher(job)
+    job.exited, job.activity = true, "error"
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+    M.unlock(workspace)
+    error(message, 0)
+  end
+  local watcher, watcher_error = uv.new_fs_event()
+  if not watcher then fail("Cannot watch the agent lifecycle: " .. tostring(watcher_error)) end
+  job.watcher = watcher
   local watching, watch_error = job.watcher:start(
     directory(workspace),
     {},
@@ -766,13 +823,6 @@ function M.start(workspace, issue)
       M.accept_status(workspace, job, data)
     end)
   )
-  local function fail(message)
-    close_watcher(job)
-    job.exited, job.activity = true, "error"
-    pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    M.unlock(workspace)
-    error(message, 0)
-  end
   if not watching then fail("Cannot watch the agent lifecycle: " .. tostring(watch_error)) end
   local started, start_error = pcall(vim.api.nvim_buf_call, buf, function()
     job.channel = vim.fn.jobstart(argv, {
@@ -832,10 +882,11 @@ function M.start(workspace, issue)
       if M.jobs[workspace.id] ~= job or job.exited then return end
       if job.sequence then
         if moved then
-          M.paste(workspace, "This task's worktree moved from " .. moved .. " to " .. workspace.path
-            .. " (branch " .. workspace.branch .. "). Use paths under the new worktree from now on.", not update)
-          workspace.moved_from = nil
-          M.save(workspace)
+          if M.paste(workspace, "This task's worktree moved from " .. moved .. " to " .. workspace.path
+            .. " (branch " .. workspace.branch .. "). Use paths under the new worktree from now on.", not update) then
+            workspace.moved_from = nil
+            M.save(workspace)
+          end
         end
         if update then send_update(workspace, update) end
         return
@@ -929,15 +980,15 @@ function M.finish(workspace)
   count, status_error = changed_count(workspace.path)
   assert(count, "Cannot inspect worktree status: " .. tostring(status_error))
   if count > 0 then
-    git(workspace.path, "add", "-A")
-    git(workspace.path, "commit", "-m", tasks.label(workspace))
+    git_long(workspace.path, "add", "-A")
+    git_long(workspace.path, "commit", "-m", tasks.label(workspace))
   end
   local destination_branch = vim.trim(git(primary.path, "branch", "--show-current"))
   assert(destination_branch == primary.branch,
     "Merge destination branch changed; expected " .. primary.branch .. ", found "
       .. (destination_branch ~= "" and destination_branch or "detached HEAD") .. ". Review and finish again")
   -- Git itself refuses a merge that would overwrite uncommitted changes in the primary checkout.
-  local ok, err = pcall(git, primary.path, "merge", "--no-edit", workspace.branch)
+  local ok, err = pcall(git_long, primary.path, "merge", "--no-edit", workspace.branch)
   if not ok then
     error("Merge failed: " .. tostring(err)
       .. "\nResolve in " .. primary.path .. " or back out with: git merge --abort", 0)
@@ -1003,12 +1054,18 @@ function M.delete(workspace)
     git(root, "worktree", "prune") -- drop the registration left behind by an external removal
   else
     M.validate(workspace)
-    git(root, "worktree", "remove", "--force", workspace.path)
+    git_long(root, "worktree", "remove", "--force", workspace.path)
   end
   -- Task numbers are reused, so the branch goes too; the user confirmed losing its work.
   M.run({ "git", "branch", "-D", workspace.branch }, root, true)
   tasks.delete(workspace)
+  workspace.deleted = true
   assert(vim.fn.delete(directory(workspace), "rf") == 0, "Cannot remove workspace state: " .. directory(workspace))
+  if job then
+    close_watcher(job)
+    -- The stopped agent's terminal is hidden, not closed with its tabs; wipe it.
+    if vim.api.nvim_buf_is_valid(job.buf) then pcall(vim.api.nvim_buf_delete, job.buf, { force = true }) end
+  end
   M.jobs[workspace.id] = nil
   M.workspaces[workspace.id] = nil
   M.changed()
@@ -1023,7 +1080,7 @@ function M.continue(workspace)
       and "Your last turn left the worktree unchanged, so the task is not done. Implement it now in this "
         .. "worktree with your tools, then report what changed."
     or "Continue this task where you left off in this worktree, then report what changed."
-  M.paste(workspace, text, true)
+  assert(M.paste(workspace, text, true), "The agent exited before it could be asked to continue")
   vim.notify("Asked " .. tasks.label(workspace) .. " to continue", vim.log.levels.INFO, { title = "Taskbay" })
 end
 
@@ -1050,12 +1107,12 @@ function M.quit()
       if choice ~= "Stop agents and quit" then return end
       check_buffers()
       for _, id in ipairs(active) do
-        M.stop(M.workspaces[id])
+        if M.workspaces[id] then M.stop(M.workspaces[id]) end
       end
       assert(
         vim.wait(4000, function()
           for _, id in ipairs(active) do
-            if not M.jobs[id].exited then return false end
+            if M.jobs[id] and not M.jobs[id].exited then return false end
           end
           return true
         end, 20),
@@ -1185,7 +1242,8 @@ end
 local renaming = false
 function M.rename(workspace)
   -- Only Taskbay's own <repo>-worktrees/ entries; adopted worktrees elsewhere keep their place.
-  if renaming or not vim.fs.basename(vim.fs.dirname(workspace.path)):find("%-worktrees$")
+  if renaming or (workspace.holds or 0) > 0
+    or not vim.fs.basename(vim.fs.dirname(workspace.path)):find("%-worktrees$")
     or not uv.fs_stat(workspace.path) then
     return
   end
@@ -1210,7 +1268,7 @@ function M.rename(workspace)
     if (path == old_path and branch == old_branch) or busy() then return end
     if branch ~= old_branch then git(root, "branch", "-m", old_branch, branch) end
     if path ~= old_path then
-      local moved, move_error = pcall(git, root, "worktree", "move", old_path, path)
+      local moved, move_error = pcall(git_long, root, "worktree", "move", old_path, path)
       if not moved then
         if branch ~= old_branch then M.run({ "git", "branch", "-m", branch, old_branch }, root, true) end
         error(move_error, 0)
@@ -1263,7 +1321,7 @@ function M.refresh(workspace)
     workspace.refresh_again = true
     local wanted = workspace.refresh_runs + 1
     for _ = 1, 600 do
-      if (workspace.refreshed_run or 0) >= wanted then break end
+      if (workspace.refreshed_run or 0) >= wanted or not uv.fs_stat(workspace.path) then break end
       M.sleep(50)
     end
     return
@@ -1271,8 +1329,10 @@ function M.refresh(workspace)
   workspace.refreshing = true
   workspace.refresh_runs = (workspace.refresh_runs or 0) + 1
   local run = workspace.refresh_runs
-  local count, message = changed_count(workspace.path)
+  -- Git cannot even spawn when the worktree vanished meanwhile; refreshing must still be cleared.
+  local spawned, count, message = pcall(changed_count, workspace.path)
   workspace.refreshing = false
+  if not spawned then count, message = nil, M.clean(count) end
   if workspace.refresh_again then
     workspace.refresh_again = false
     return M.refresh(workspace)
@@ -1289,6 +1349,19 @@ function M.refresh(workspace)
   end
   workspace.files, workspace.git_error, workspace.refreshed_at = count, nil, uv.hrtime()
   M.changed()
+end
+
+-- Starting, restarting, finishing and deleting use the worktree across yields: a rename
+-- (started by any refresh, e.g. when the agent exits) must not move it meanwhile.
+for _, name in ipairs({ "start", "restart", "finish", "delete" }) do
+  local action = M[name]
+  M[name] = function(workspace, ...)
+    workspace.holds = (workspace.holds or 0) + 1
+    local result = { pcall(action, workspace, ...) }
+    workspace.holds = workspace.holds - 1
+    if not result[1] then error(result[2], 0) end
+    return unpack(result, 2, table.maxn(result))
+  end
 end
 
 function M.setup()

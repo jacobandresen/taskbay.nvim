@@ -187,12 +187,13 @@ local function load_pending()
     local items, problems = tasks.list(repo, nil, 200)
     return { repo = repo, items = items, problems = problems or {} }
   end)
-  pending = ok and result or { items = {} }
-  local problems = table.concat(pending.problems or {}, "\n")
+  result = ok and result or { items = {} }
+  local problems = table.concat(result.problems or {}, "\n")
   if problems ~= "" and problems ~= reported_problems then
     vim.notify("Skipped malformed task files in .tasks/:\n" .. problems, vim.log.levels.WARN, { title = "Taskbay" })
   end
   reported_problems = problems
+  return result
 end
 local function start_pending(entry)
   local item = entry.pending
@@ -356,7 +357,19 @@ local function draw()
 end
 
 -- Re-read written tasks and redraw; tasks may have been written since the panel opened.
-local function reload() core.task(function() load_pending(); draw() end) end
+-- Reloads yield on Git: only the latest one applies, so a slow earlier reload (perhaps for
+-- another repository) cannot overwrite newer rows.
+local reloads = 0
+local function reload()
+  reloads = reloads + 1
+  local generation = reloads
+  core.task(function()
+    local result = load_pending()
+    if generation ~= reloads then return end
+    pending = result
+    draw()
+  end)
+end
 local function panel_open() return dashboard and vim.api.nvim_buf_is_valid(dashboard) and #vim.fn.win_findbuf(dashboard) > 0 end
 
 function M.dashboard()
@@ -600,6 +613,8 @@ function M.standby()
   })
 end
 
+-- Module-level so a repeated setup() still removes the mappings an earlier one created.
+local switch_timer, switch_error, owned_maps = nil, nil, {}
 function M.setup()
   core.load()
   -- Context-bound keys exist (and are listed by which-key) only while they work:
@@ -622,7 +637,6 @@ function M.setup()
       { keys.send, function() agents.send(true) end, "Send Selection to the Agent", agents.available(), "x" },
     }
   end
-  local owned_maps = {}
   local function refresh_dynamic_maps()
     for _, map in ipairs(contextual_maps()) do
       local mode = map[5] or "n"
@@ -654,8 +668,17 @@ function M.setup()
   }) do
     vim.keymap.set(map[4] or "n", map[1], map[2], { desc = map[3] })
   end
-  local switch_timer = vim.uv.new_timer()
-  switch_timer:start(500, 2000, vim.schedule_wrap(refresh_dynamic_maps))
+  -- setup() can run again (a second require("taskbay").setup()); keep a single poll.
+  if switch_timer then switch_timer:close() end
+  switch_timer = vim.uv.new_timer()
+  switch_timer:start(500, 2000, vim.schedule_wrap(function()
+    local ok, err = pcall(refresh_dynamic_maps)
+    -- Report a failing poll once, not every two seconds.
+    if not ok and tostring(err) ~= switch_error then
+      vim.notify(tostring(err), vim.log.levels.ERROR, { title = "Taskbay" })
+    end
+    switch_error = not ok and tostring(err) or nil
+  end))
   -- Task actions live in the workspace panel; commands cover what has no key there.
   local command = vim.api.nvim_create_user_command
   command("Taskbay", M.dashboard, { desc = "Task workspace panel" })

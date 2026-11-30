@@ -11,8 +11,11 @@ export default async function (pi: ExtensionAPI) {
   let expectedModel: string | undefined;
   let sequence = 0;
   if (file && existsSync(file)) {
-    const previous = JSON.parse(readFileSync(file, "utf8"));
-    if (previous.run === run && Number.isSafeInteger(previous.sequence)) sequence = previous.sequence;
+    // An unreadable snapshot only means numbering restarts; it must not keep the extension from loading.
+    try {
+      const previous = JSON.parse(readFileSync(file, "utf8"));
+      if (previous.run === run && Number.isSafeInteger(previous.sequence)) sequence = previous.sequence;
+    } catch {}
   }
   let activity = "idle";
   let outcome = "unknown";
@@ -22,7 +25,6 @@ export default async function (pi: ExtensionAPI) {
   function publish(ctx: ExtensionContext, model = ctx.model) {
     expectedModel = model ? `${model.provider}/${model.id}` : undefined;
     if (!file || !run) return;
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const snapshot = {
       version: 1, run, sequence: ++sequence, activity: waiting ? "waiting" : activity,
       outcome, cwd: ctx.cwd, session: ctx.sessionManager.getSessionId(),
@@ -30,8 +32,13 @@ export default async function (pi: ExtensionAPI) {
       model: expectedModel, // omitted while pi has no model yet
     };
     const temporary = `${file}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(snapshot), { mode: 0o600 });
-    renameSync(temporary, file);
+    // Best effort: a full disk or removed state directory must not break the agent (Neovim reports
+    // missing lifecycle status itself).
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(temporary, JSON.stringify(snapshot), { mode: 0o600 });
+      renameSync(temporary, file);
+    } catch {}
   }
 
   pi.on("session_start", (_event, ctx) => {
