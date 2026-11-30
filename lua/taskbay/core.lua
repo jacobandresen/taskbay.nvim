@@ -247,18 +247,28 @@ end
 local function directory(workspace) return M.settings().state_dir .. "/" .. workspace.id end
 M.directory = directory
 
-function M.write(path, data)
-  vim.fn.mkdir(vim.fs.dirname(path), "p", 448)
+-- Writes data to a temporary file next to path and returns its name; a failed or short
+-- write removes it and raises.
+local function write_temporary(path, data)
   local temporary = path .. "." .. token .. ".tmp"
   local fd, err = uv.fs_open(temporary, "w", 384)
   assert(fd, err)
   local written, write_err = uv.fs_write(fd, data, 0)
   uv.fs_close(fd)
-  local renamed, rename_err
-  if written == #data then renamed, rename_err = uv.fs_rename(temporary, path) end
+  if written ~= #data then
+    uv.fs_unlink(temporary)
+    error("Cannot write " .. path .. ": " .. tostring(write_err or "incomplete write"), 0)
+  end
+  return temporary
+end
+
+function M.write(path, data)
+  vim.fn.mkdir(vim.fs.dirname(path), "p", 448)
+  local temporary = write_temporary(path, data)
+  local renamed, rename_err = uv.fs_rename(temporary, path)
   if not renamed then
     uv.fs_unlink(temporary)
-    error(rename_err or write_err or ("Incomplete write: " .. path), 0)
+    error(rename_err, 0)
   end
 end
 
@@ -572,15 +582,7 @@ function M.lock(workspace, run)
   -- The lock appears with its content in one step: written to a temporary file, then linked into
   -- place. The link fails when owner.json exists, like an exclusive create.
   local function acquire()
-    local temporary = path .. "." .. token .. ".tmp"
-    local fd = assert(uv.fs_open(temporary, "w", 384))
-    local data = vim.json.encode({ token = token, run = run, pid = vim.fn.getpid() })
-    local written, err = uv.fs_write(fd, data, 0)
-    uv.fs_close(fd)
-    if written ~= #data then
-      uv.fs_unlink(temporary)
-      error("Cannot write workspace lock: " .. tostring(err or path), 0)
-    end
+    local temporary = write_temporary(path, vim.json.encode({ token = token, run = run, pid = vim.fn.getpid() }))
     local linked = uv.fs_link(temporary, path)
     uv.fs_unlink(temporary)
     return linked ~= nil

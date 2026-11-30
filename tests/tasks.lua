@@ -215,6 +215,17 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   Snacks.setup({ picker = { enabled = true }, notifier = { enabled = false } })
   local ui = require("taskbay.ui")
   ui.setup()
+  ui.setup() -- a second setup replaces the key-mapping poll instead of adding one
+  do
+    local maparg, notify, reports = vim.fn.maparg, vim.notify, 0
+    vim.notify = function(message, ...)
+      if tostring(message):find("poll probe", 1, true) then reports = reports + 1 else notify(message, ...) end
+    end
+    vim.fn.maparg = function() error("poll probe", 0) end
+    vim.wait(2700) -- the poll runs every two seconds: at least two failing polls
+    vim.fn.maparg, vim.notify = maparg, notify
+    assert(reports == 1, "A failing key-mapping poll reports once, got " .. reports)
+  end
   -- GitHub keys exist (and appear in which-key) only while the integration is on.
   local function dash_buf()
     for _, b in ipairs(vim.api.nvim_list_bufs()) do

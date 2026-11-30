@@ -700,4 +700,33 @@ T.case("an update for an agent whose channel already closed stays pending", func
   core.jobs[workspace.id] = nil
 end)
 
+T.case("failed writes leave no temporary files; renames work without hard links", function()
+  local dir = vim.fn.tempname()
+  local target = dir .. "/state.json"
+  local function leftovers()
+    local count = 0
+    for name in vim.fs.dir(dir) do if name:find("%.tmp$") then count = count + 1 end end
+    return count
+  end
+  local fs_write = vim.uv.fs_write
+  vim.uv.fs_write = function() return 0 end
+  local ok, err = pcall(core.write, target, "data")
+  vim.uv.fs_write = fs_write
+  assert(not ok and err:find("incomplete write", 1, true), tostring(err))
+  vim.fn.mkdir(target .. "/occupied", "p")
+  assert(not pcall(core.write, target, "data"), "Renaming onto a non-empty directory fails")
+  assert(leftovers() == 0, "Failed writes must remove their temporary file")
+
+  local tasks = require("taskbay.store")
+  local repository = T.create_repository("nolink")
+  local task = tasks.create(repository, "Linked")
+  local path = tasks.file(task)
+  vim.fn.writefile({ "# Unlinked", "", "Body" }, path)
+  local fs_link = vim.uv.fs_link
+  vim.uv.fs_link = function() return nil, "ENOTSUP: operation not supported", "ENOTSUP" end
+  local name = tasks.rename(task)
+  vim.uv.fs_link = fs_link
+  assert(name:find("unlinked", 1, true) and not vim.uv.fs_stat(path), name)
+end)
+
 T.done("taskbay core: routing, Git scopes, lifecycle, context, stop/resume and dashboard passed")

@@ -24,7 +24,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 - State and lock files are written completely or not at all, and failed writes leave no temporary files behind.
 - A failed save after a task file rename no longer disables later rename handling; a malformed pi session header reports a mismatch instead of a JSON error; `:TaskbayQuit` tolerates tasks deleted while it waits.
 - A task-creation or lock-recovery lock left behind by a crash is replaced after a few seconds instead of blocking forever.
-- Calling setup again no longer starts another key-mapping poll, and a failing poll reports once instead of every two seconds.
+- Calling setup again no longer starts another key-mapping poll or leaves the earlier setup's context keys mapped forever, and a failing poll reports once instead of every two seconds.
 - The pi extension still loads with an unreadable status file, and a failed status write no longer disrupts the agent.
 
 ## [0.1.10] - 2026-11-30

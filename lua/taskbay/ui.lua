@@ -613,7 +613,8 @@ function M.standby()
   })
 end
 
-local switch_timer, switch_error
+-- Module-level so a repeated setup() still removes the mappings an earlier one created.
+local switch_timer, switch_error, owned_maps = nil, nil, {}
 function M.setup()
   core.load()
   -- Context-bound keys exist (and are listed by which-key) only while they work:
@@ -636,7 +637,6 @@ function M.setup()
       { keys.send, function() agents.send(true) end, "Send Selection to the Agent", agents.available(), "x" },
     }
   end
-  local owned_maps = {}
   local function refresh_dynamic_maps()
     for _, map in ipairs(contextual_maps()) do
       local mode = map[5] or "n"
