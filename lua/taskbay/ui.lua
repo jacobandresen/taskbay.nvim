@@ -87,10 +87,12 @@ function M.tabline()
           .. vim.fs.basename(workspace.repo) .. (workspace.source == "local" and "/" or "#")
           .. (tasks.name(workspace, 22) or ("task-" .. workspace.number)) .. " " .. core.status(workspace))
       or ("Tab " .. i)
-    parts[#parts + 1] = ("%s%%%dT %s %%T"):format(
+    local select = workspace and ("%%%d@v:lua.require'taskbay.ui'.tab_click@"):format(i) or ("%%%dT"):format(i)
+    parts[#parts + 1] = ("%s%s %s %s"):format(
       tab == vim.api.nvim_get_current_tabpage() and "%#TabLineSel#" or "%#TabLine#",
-      i,
-      safe(label)
+      select,
+      safe(label),
+      workspace and "%X" or "%T"
     )
   end
   return table.concat(parts) .. "%#TabLineFill#%="
@@ -116,6 +118,14 @@ function M.focus(workspace)
     local job = core.jobs[workspace.id]
     if job and not job.exited then core.show(workspace) else core.open(workspace) end
   end)
+end
+
+function M.tab_click(number, _, button)
+  if button ~= "l" then return end
+  local tab = vim.api.nvim_list_tabpages()[number]
+  if not tab then return end
+  local workspace = core.workspaces[vim.t[tab].taskbay_workspace or ""]
+  if workspace then M.focus(workspace) end
 end
 
 -- Common Git dir of the repository the panel is opened from; workspaces of other
