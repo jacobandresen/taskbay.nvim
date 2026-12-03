@@ -71,7 +71,8 @@ Global keys (see "keys" in |taskbay-options|; hints follow your mappings):
 
   Space a w       the task panel
   Space a n       write a new task
-  Space a p, F6   start, show or hide the current tab's agent
+  Space a p, F6   start, show or hide the current tab's agent; Space a p
+                  focuses a visible agent from another window
   Space a v       the current task's text
   Space a s       send the file or selection to the agent (while one runs)
   Space a r       ask the agent for a read-only review of the task's changes
@@ -90,6 +91,10 @@ In the panel (? shows the same list):
   X               delete the task, its worktree, branch and session
   n r [ ] q       new task / refresh / pages / close
   e / I / S       export / import / sync all issues (integration on)
+
+In the agent's window you type into the agent: entering the window (window
+keys, a mouse click, Space a p) lands in its input. Ctrl-\ Ctrl-n leaves the
+input for window keys and scrolling; F6 hides the agent.
 
 In a task buffer: |:write| saves, Tab flips to its fields, Space a e asks the
 task's agent to revise the text, Space a P publishes a tracker draft.

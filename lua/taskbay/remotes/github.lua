@@ -21,8 +21,10 @@
 -- closed_at, comments (count) and raw: the tracker's own data, kept verbatim.
 local M = { title = "GitHub", glyph = "\u{f09b}" }
 local LIST_FIELDS = "number,title,url,labels,state"
+-- No projectItems: it needs the read:project scope, which a default gh login lacks, and gh then
+-- refuses the whole request.
 local FULL_FIELDS = "assignees,author,body,closed,closedAt,comments,createdAt,id,labels,milestone,"
-  .. "number,projectItems,state,stateReason,title,updatedAt,url"
+  .. "number,state,stateReason,title,updatedAt,url"
 local function core() return require("taskbay.core") end
 local function tasks() return require("taskbay.store") end
 

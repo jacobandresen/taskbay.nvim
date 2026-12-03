@@ -33,26 +33,41 @@ local function opts()
   }
 end
 
+local function running()
+  if not Snacks then return end
+  local options = opts()
+  options.create = false
+  local term = Snacks.terminal.get(command(), options)
+  -- Snacks keeps the buffer of an agent that exited with an error; its channel is closed.
+  if term and term:buf_valid() and vim.bo[term.buf].buftype == "terminal"
+    and vim.fn.jobwait({ vim.bo[term.buf].channel }, 0)[1] == -1 then
+    return term
+  end
+end
+
 -- resume: a stopped task's leftover terminal starts (resumes) the agent in its place instead of hiding.
 function M.toggle(resume)
   local workspace = core.current()
   if workspace then
     local job = core.jobs[workspace.id]
     if job then
-      for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-        if vim.api.nvim_win_get_buf(win) == job.buf then
-          if resume and job.exited then return core.task(function() core.start(workspace) end) end
-          local normal = vim.tbl_filter(function(w)
-            return vim.api.nvim_win_get_config(w).relative == ""
-          end, vim.api.nvim_tabpage_list_wins(0))
-          if #normal <= 1 then
-            vim.wo[win].winfixbuf = false
-            vim.api.nvim_win_set_buf(win, vim.api.nvim_create_buf(true, false))
-          else
-            vim.api.nvim_win_close(win, false)
-          end
-          return
+      local current = vim.api.nvim_get_current_win()
+      local win = vim.api.nvim_win_get_buf(current) == job.buf and current or vim.fn.bufwinid(job.buf)
+      if win ~= -1 then
+        if resume and job.exited then return core.task(function() core.start(workspace) end) end
+        -- The agent key focuses a visible agent from elsewhere in the tab; it hides it only from
+        -- its own window.
+        if resume and win ~= current then return core.show(workspace) end
+        local normal = vim.tbl_filter(function(w)
+          return vim.api.nvim_win_get_config(w).relative == ""
+        end, vim.api.nvim_tabpage_list_wins(0))
+        if #normal <= 1 then
+          vim.wo[win].winfixbuf = false
+          vim.api.nvim_win_set_buf(win, vim.api.nvim_create_buf(true, false))
+        else
+          vim.api.nvim_win_close(win, false)
         end
+        return
       end
       if not job.exited then return core.show(workspace) end
     end
@@ -63,15 +78,9 @@ function M.toggle(resume)
   if not Snacks then
     return core.notify("Snacks is not available yet; try again shortly", vim.log.levels.WARN)
   end
+  local term = resume and running()
+  if term and term:win_valid() and term.win ~= vim.api.nvim_get_current_win() then return term:focus() end
   Snacks.terminal.toggle(argv, opts())
-end
-
-local function running()
-  if not Snacks then return end
-  local options = opts()
-  options.create = false
-  local term = Snacks.terminal.get(command(), options)
-  if term and term:buf_valid() and vim.bo[term.buf].buftype == "terminal" then return term end
 end
 
 -- True while context can be sent: a managed agent runs or an agent terminal exists.
@@ -129,7 +138,10 @@ function M.send(visual)
     vim.bo[source].filetype,
     content
   )
-  vim.api.nvim_chan_send(job and job.channel or vim.bo[term.buf].channel, M.bracketed(text))
+  -- The channel closes just before on_exit marks a job exited.
+  if not pcall(vim.api.nvim_chan_send, job and job.channel or vim.bo[term.buf].channel, M.bracketed(text)) then
+    return core.notify("The agent has exited; start it with " .. core.key("agent"), vim.log.levels.WARN)
+  end
   if workspace then
     core.show(workspace)
   else
@@ -148,7 +160,9 @@ function M.review()
     return core.notify("The agent has not reported its active model yet; inspect its terminal", vim.log.levels.WARN)
   end
   local text = core.agent().review(job.model)
-  vim.api.nvim_chan_send(job.channel, M.bracketed(text))
+  if not pcall(vim.api.nvim_chan_send, job.channel, M.bracketed(text)) then
+    return core.notify("The agent has exited; start it with " .. core.key("agent"), vim.log.levels.WARN)
+  end
   core.show(workspace)
   core.notify("Review request pasted into the agent; press Enter there to submit", vim.log.levels.INFO)
 end

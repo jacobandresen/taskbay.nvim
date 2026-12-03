@@ -84,6 +84,18 @@ T.case("local edits, confirmed publication, conflicts, reload and agent routing"
   on_fetch = function() vim.api.nvim_buf_set_lines(buf, 2, -1, false, { "Changed during confirmation" }) end
   expect_message(function() editor.publish(buf) end, "Draft changed during confirmation")
   assert(#edits == 1, "Concurrent local edits must not be published without review")
+  local _, baseline = editor.paths(target)
+  local function baseline_data() return vim.json.decode(table.concat(vim.fn.readfile(baseline), "\n")) end
+  local original_baseline = vim.fn.readfile(baseline)
+  on_fetch = function()
+    local data = baseline_data()
+    data.fields = { labels = { "late" }, assignees = {}, state = "open", relations = {} }
+    vim.fn.writefile({ vim.json.encode(data) }, baseline)
+  end
+  expect_message(function() editor.publish(buf) end, "Draft changed during confirmation")
+  assert(#edits == 1 and baseline_data().fields.labels[1] == "late",
+    "Fields saved during the confirmation are neither published stale nor overwritten")
+  vim.fn.writefile(original_baseline, baseline)
   on_fetch = function() error("GitHub unavailable") end
   expect_message(function() editor.publish(buf) end, "GitHub unavailable")
   on_fetch = nil

@@ -88,6 +88,41 @@ T.case("unsaved files, another editor and adopted worktrees keep their place", f
     "Worktrees outside <repo>-worktrees are left where the user put them")
 end)
 
+T.case("a rename keeps what the agent wrote over a stale, unmodified buffer", function()
+  local ws = prepare("Stale buffer")
+  vim.cmd.tabnew()
+  T.write(ws.path .. "/stale.txt", { "original" })
+  vim.cmd.edit(vim.fn.fnameescape(ws.path .. "/stale.txt"))
+  local buf = vim.api.nvim_get_current_buf()
+  vim.cmd.enew()
+  T.write(ws.path .. "/stale.txt", { "agent edit" })
+  retitle(ws, "Fresh buffer")
+  assert(vim.wait(5000, function() return not ws.renaming and vim.fs.basename(ws.path):find("fresh", 1, true) end, 10),
+    ws.path)
+  assert(vim.fn.readfile(ws.path .. "/stale.txt")[1] == "agent edit", "The agent's edit must survive the rename")
+  assert(vim.api.nvim_buf_get_name(buf) == ws.path .. "/stale.txt"
+    and vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1] == "agent edit" and not vim.bo[buf].modified,
+    "The stale buffer is reloaded under its new name")
+end)
+
+T.case("a rename whose session cannot be updated still saves the new path", function()
+  local ws = prepare("Session stays")
+  local job = T.start(ws)
+  assert(T.await(function() return core.stop_wait(ws, job) end))
+  assert(vim.wait(3000, function() return ws.session_file ~= nil end, 10), "The agent reports its session")
+  local old, write = ws.path, core.write
+  core.write = function(path, ...)
+    if path == ws.session_file then error("read-only session", 0) end
+    return write(path, ...)
+  end
+  retitle(ws, "Session moved")
+  assert(vim.wait(5000, function() return ws.path ~= old and not ws.renaming end, 10), table.concat(T.messages, "\n"))
+  core.write = write
+  assert(T.saved(ws).path == ws.path, "The saved path follows the moved worktree")
+  assert(table.concat(T.messages, "\n"):find("agent session was not updated: read-only session", 1, true),
+    table.concat(T.messages, "\n"))
+end)
+
 T.case("worktrees and branches with the old names are migrated", function()
   local n = next_number()
   T.git(repository.root, "worktree", "add", "-q", "-b", "task/" .. n, repository.root .. "-worktrees/task-" .. n, "main")

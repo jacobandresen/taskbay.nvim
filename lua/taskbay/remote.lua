@@ -318,11 +318,13 @@ local function reload_synced_buffer(old_path, target)
   if buf < 0 or not vim.api.nvim_buf_is_loaded(buf) then return end
   local new_path = tasks.file(target)
   vim.b[buf].taskbay_renaming = true
-  vim.api.nvim_buf_call(buf, function()
+  -- A failed reload must not leave the flag set: later saves would skip rename and refresh.
+  local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
     if new_path ~= old_path then vim.cmd("silent keepalt file " .. vim.fn.fnameescape(new_path)) end
     vim.cmd("silent edit!")
   end)
   vim.b[buf].taskbay_renaming = false
+  assert(ok, err)
   local info = vim.b[buf].taskbay_task
   if info then
     info.target.task_file, info.target.title = target.task_file, target.title
@@ -343,8 +345,12 @@ local function sync_existing(local_repo, local_id, origin, issue)
   if local_title ~= remote_title or local_body ~= remote_body then
     local buf = vim.fn.bufnr(existing.url)
     local dirty = buf >= 0 and vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified
+    -- Sidecars from before v0.2.0 lack a synced baseline; the issue snapshot taken at import is one.
+    -- With no baseline at all the local text is kept: it may hold edits.
+    local raw = type(old_meta.issue) == "table" and type(old_meta.issue.title) == "string" and old_meta.issue or nil
     local synced = old_meta.synced
-    local local_edited = synced and (local_title ~= synced.title or local_body ~= synced.body)
+      or (raw and { title = (raw.title:gsub("\r", "")), body = ((raw.body or ""):gsub("\r\n", "\n")) }) or nil
+    local local_edited = not synced or local_title ~= synced.title or local_body ~= synced.body
     if dirty or local_edited then
       next_meta.synced = synced
       conflict = not synced or remote_title ~= synced.title or remote_body ~= synced.body
@@ -400,8 +406,11 @@ function M.sync_issues(repository, opts)
     )
     if core.choose({ "Cancel", "Sync issues" }, prompt) ~= "Sync issues" then return end
     local created_count, updated_count, unchanged_count, conflict_count = 0, 0, 0, 0
+    local failures = {}
     local seen = {}
     for _, item in ipairs(items) do
+      -- One broken task (a task file deleted outside Taskbay) is reported; the rest still sync.
+      local synced, sync_error = pcall(function()
       if not seen[item.number] then
         seen[item.number] = true
         local issue = item.body ~= nil and item or tasks.get(issue_target(repo, item.number, repo.root))
@@ -421,8 +430,13 @@ function M.sync_issues(repository, opts)
           end
         end
       end
+      end)
+      if not synced then failures[#failures + 1] = "#" .. item.number .. ": " .. tostring(sync_error) end
     end
     core.changed()
+    if #failures > 0 then
+      core.notify(("Could not sync %d %s issue(s):\n%s"):format(#failures, remote.title, table.concat(failures, "\n")))
+    end
     if created_count == 0 and updated_count == 0 and conflict_count == 0 then
       core.notify(("All %d %s issues are already in sync"):format(unchanged_count, remote.title), vim.log.levels.INFO)
       return
@@ -498,13 +512,17 @@ function M.export_task(target)
       and (buf < 0 or not vim.api.nvim_buf_is_valid(buf) or not vim.bo[buf].modified),
       "Local task changed during confirmation; review it and export again")
     local created = tasks.create(repo, task.title, task.body)
-    local meta = tasks.get_meta(target)
-    if not meta.origin then
+    -- The issue exists now: whatever happened to the task meanwhile, report its URL.
+    -- A task that already has an origin keeps that link.
+    local linked = pcall(function()
+      local meta = tasks.get_meta(target)
+      if meta.origin then return end
       meta.origin = tasks.identity(created)
       meta.synced = { title = task.title, body = task.body or "" }
       tasks.set_meta(target, meta)
-    end
-    core.notify("Created " .. tasks.label(created) .. ": " .. created.url, vim.log.levels.INFO)
+    end)
+    core.notify("Created " .. tasks.label(created) .. ": " .. created.url
+      .. (linked and "" or " (the local task is gone, so it was not linked)"), vim.log.levels.INFO)
   end)
 end
 

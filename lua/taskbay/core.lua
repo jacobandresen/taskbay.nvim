@@ -5,6 +5,8 @@ local token = vim.fn.sha256(tostring(uv.hrtime()) .. ":" .. vim.fn.getpid()):sub
 local initialized = false
 local loaded = false
 local opening = false
+-- Whether the window focus last left was a float (the panel, a picker, a prompt).
+local left_float = false
 
 local function notify(message, level) vim.notify(message, level or vim.log.levels.ERROR, { title = "Taskbay" }) end
 M.notify = notify
@@ -323,8 +325,20 @@ function M.save(workspace)
   M.write(directory(workspace) .. "/workspace.json", vim.json.encode(data))
 end
 
+-- Optional fields are absent or of their one type; a wrong type would only fail later, mid-action.
+local OPTIONAL_FIELDS = {
+  url = "string", session_file = "string", task_sha = "string", moved_from = "string",
+  started = "boolean", finished = "boolean", restarts = "number",
+}
+local function optional_fields_valid(data)
+  for field, kind in pairs(OPTIONAL_FIELDS) do
+    if data[field] ~= nil and type(data[field]) ~= kind then return false end
+  end
+  return true
+end
 local function valid_workspace(name, data)
   return type(data) == "table"
+    and optional_fields_valid(data)
     and data.version == 1
     and data.id == name
     and type(data.path) == "string"
@@ -355,6 +369,7 @@ function M.load()
       if uv.fs_stat(path) then
         local ok, data = pcall(M.read_json, path)
         if ok and valid_workspace(name, data) then
+          data.title = M.clean(data.title) -- shown as one buffer line
           M.workspaces[name] = data
         else
           notify("Cannot restore workspace metadata: " .. path)
@@ -421,7 +436,12 @@ local function free_name(root, parent, target, common, current, own_branch)
   error("No free worktree name for " .. stem, 0)
 end
 
-local function session_name(workspace) return (workspace.source == "local" and "task-" or "issue-") .. workspace.id end
+-- Unique per conversation: pi reopens an existing session with the same id, and a workspace id
+-- comes back when a deleted or finished task's number is used again.
+local function session_name(workspace)
+  return (workspace.source == "local" and "task-" or "issue-") .. workspace.id .. "-"
+    .. vim.fn.sha256(token .. tostring(uv.hrtime())):sub(1, 8)
+end
 
 -- Number of changed paths in a worktree (a rename counts once), or nil and Git's error.
 local function changed_count(path)
@@ -446,6 +466,8 @@ local function close_watcher(job)
 end
 
 local preparing, create = {}, nil
+-- Local task identities being prepared: their task file must not be deleted as a pending task.
+local preparing_tasks = {}
 function M.prepare(repo, issue, ref, reuse, base_sha)
   M.load()
   assert(repo.source == "local" or M.settings().remote_enabled,
@@ -475,9 +497,9 @@ function M.prepare(repo, issue, ref, reuse, base_sha)
     M.validate(M.workspaces[id])
     return M.workspaces[id]
   end
-  preparing[id] = true
+  preparing[id], preparing_tasks[key] = true, true
   local ok, result = pcall(create, repo, issue, ref, reuse, base_sha, target, id)
-  preparing[id] = nil
+  preparing[id], preparing_tasks[key] = nil, nil
   if not ok then error(result, 0) end
   return result
 end
@@ -486,8 +508,14 @@ create = function(repo, issue, ref, reuse, base_sha, target, id)
   local sha = base_sha or assert(M.base(repo, ref), "Base ref does not resolve to a commit: " .. ref)
   target.title = issue.title
   local path, branch, attached, owned
-  for _, entry in ipairs(M.worktrees(repo.root)) do
-    if entry.branch and tasks.owns_branch(target, entry.branch) then attached = entry end
+  for index, entry in ipairs(M.worktrees(repo.root)) do
+    if entry.branch and tasks.owns_branch(target, entry.branch) then
+      -- The main checkout (listed first) is never a task's worktree: finishing would commit its
+      -- unrelated changes and merge into another task's branch.
+      assert(index > 1, "The task's branch " .. entry.branch .. " is checked out in the main checkout "
+        .. entry.path .. "; switch that checkout to another branch first")
+      attached = entry
+    end
   end
   if attached then
     assert(reuse, "Branch is already checked out at " .. attached.path)
@@ -557,6 +585,8 @@ end
 -- Show a buffer-scoped winbar while buf is displayed; restores the window's inherited
 -- winbar as soon as another buffer takes over the window.
 function M.winbar(buf, text)
+  -- Plain text: a "%" (say in a repository's directory name) must not start a statusline item.
+  text = text:gsub("%%", "%%%%")
   local group = vim.api.nvim_create_augroup("taskbay_winbar_" .. buf, { clear = true })
   vim.wo.winbar = text
   vim.api.nvim_create_autocmd("BufWinEnter", {
@@ -616,7 +646,7 @@ function M.open(workspace)
   local function hint(key, text) return ("%-12s %s"):format(M.key(key), text) end
   vim.list_extend(lines, {
     hint("panel", "Task panel"),
-    hint("agent", "Agent (" .. M.key("toggle") .. " from terminal)"),
+    hint("agent", "Agent (" .. M.key("toggle") .. " hides, Ctrl-\\ Ctrl-n leaves its input)"),
     hint("task", "Task text (" .. M.key("revise") .. " revises)"),
     hint("send", "Send file / selection"),
     hint("review", "Reviewer subagent"),
@@ -682,7 +712,7 @@ function M.unlock(workspace)
   local path = directory(workspace) .. "/owner.json"
   if not uv.fs_stat(path) then return end
   local ok, owner = pcall(M.read_json, path)
-  if ok and owner.token == token then assert(uv.fs_unlink(path)) end
+  if ok and type(owner) == "table" and owner.token == token then assert(uv.fs_unlink(path)) end
 end
 
 function M.changed()
@@ -700,6 +730,8 @@ function M.accept_status(workspace, job, data)
     or data.run ~= job.run
     or type(data.sequence) ~= "number"
     or data.sequence <= (job.sequence or 0)
+    -- An infinite or fractional sequence would make every later snapshot look old.
+    or data.sequence % 1 ~= 0 or data.sequence >= 2 ^ 53
   then
     return false
   end
@@ -707,9 +739,11 @@ function M.accept_status(workspace, job, data)
   if data.cwd ~= workspace.path or type(data.session) ~= "string" then return false end
   local settled = job.activity ~= "idle" and data.activity == "idle"
   local needs_input = job.activity ~= "waiting" and data.activity == "waiting" and M.current() ~= workspace
-  job.sequence, job.activity, job.outcome = data.sequence, data.activity, data.outcome
+  -- JSON null decodes to vim.NIL, which is truthy: only a string is an outcome.
+  local outcome = type(data.outcome) == "string" and data.outcome or nil
+  job.sequence, job.activity, job.outcome = data.sequence, data.activity, outcome
   -- Snapshots can coalesce; a settle outcome also proves a turn ran.
-  if data.activity == "working" or (data.outcome and data.outcome ~= "unknown") then job.worked = true end
+  if data.activity == "working" or (outcome and outcome ~= "unknown") then job.worked = true end
   if settled then job.settled_at = uv.hrtime() end
   job.model = type(data.model) == "string" and M.clean(data.model) or nil
   local session_file = type(data.session_file) == "string" and data.session_file or nil
@@ -727,14 +761,8 @@ function M.show(workspace)
   local job = M.jobs[workspace.id]
   if not job or not vim.api.nvim_buf_is_valid(job.buf) then return end
   M.open(workspace)
-  local win
-  for _, candidate in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if vim.api.nvim_win_get_buf(candidate) == job.buf then
-      win = candidate
-      break
-    end
-  end
-  if win then
+  local win = vim.fn.bufwinid(job.buf)
+  if win ~= -1 then
     vim.api.nvim_set_current_win(win)
   else
     vim.cmd("botright vsplit")
@@ -860,6 +888,7 @@ local function adopt_terminal_windows(previous, job)
 end
 
 function M.start(workspace, issue)
+  assert(not M.quitting, "Taskbay is quitting; no agent starts")
   settle_rename(workspace)
   M.validate(workspace)
   local existing = M.jobs[workspace.id]
@@ -909,6 +938,30 @@ function M.start(workspace, issue)
   vim.bo[buf].bufhidden = "hide"
   local job = { buf = buf, run = run, activity = "starting", argv = argv }
   M.jobs[workspace.id] = job
+  -- Entering the agent's window by any route (window keys, a mouse click, a picker closing) lands
+  -- in its input line rather than in Terminal-Normal mode. Closing a float (the panel, a picker)
+  -- returns to the mode the agent had. Scheduled, so code that only passes through the window leaves
+  -- no insert mode behind; a mode change meanwhile (Ctrl-\ Ctrl-n typed ahead) still wins.
+  job.mode_changes = 0
+  vim.api.nvim_create_autocmd({ "TermEnter", "TermLeave" }, {
+    buffer = buf,
+    callback = function() job.mode_changes = job.mode_changes + 1 end,
+  })
+  vim.api.nvim_create_autocmd("WinEnter", {
+    buffer = buf,
+    callback = function()
+      -- A float opening enters its window while it still shows this buffer: only real windows count.
+      local win = vim.api.nvim_get_current_win()
+      if left_float or vim.api.nvim_win_get_config(win).relative ~= "" then return end
+      local changes = job.mode_changes
+      vim.schedule(function()
+        if vim.api.nvim_get_current_win() == win and vim.api.nvim_win_get_buf(win) == buf and not job.exited
+          and job.mode_changes == changes and vim.fn.mode() == "n" then
+          vim.cmd.startinsert()
+        end
+      end)
+    end,
+  })
   local status_file = directory(workspace) .. "/" .. run .. ".json"
   local function fail(message)
     close_watcher(job)
@@ -1023,6 +1076,8 @@ function M.restart(workspace)
       return
     end
     assert(M.stop_wait(workspace, job), "The agent did not stop; inspect its terminal before restarting")
+    -- A second restart confirmed meanwhile already started the new conversation.
+    if M.jobs[workspace.id] ~= job then return end
   end
   -- A restart that cannot start keeps the saved conversation and the finished mark.
   local kept = { workspace.restarts, workspace.finished, workspace.session, workspace.session_file, workspace.started }
@@ -1050,12 +1105,10 @@ function M.finish(workspace)
   assert(workspace.source == "local", "Only local tasks are finished this way")
   local job = M.jobs[workspace.id]
   local running = job and not job.exited
-  local primary
-  for _, entry in ipairs(M.worktrees(workspace.path)) do
-    if entry.path ~= workspace.path then primary = primary or entry end
-  end
-  assert(primary and primary.path and primary.branch,
-    "No checked-out branch in the primary worktree to merge into")
+  -- The primary checkout is the main worktree (listed first), never another task's worktree.
+  local primary = M.worktrees(workspace.path)[1]
+  assert(primary and primary.path ~= workspace.path, "The task runs in the main checkout; finish it there by hand")
+  assert(primary.branch, "No checked-out branch in the primary worktree to merge into")
   local count, status_error = changed_count(workspace.path)
   assert(count, "Cannot inspect worktree status: " .. tostring(status_error))
   local primary_label = vim.fn.fnamemodify(primary.path, ":~")
@@ -1128,6 +1181,13 @@ local function wipe_buffers(bufs)
 end
 
 function M.delete_pending(target)
+  -- A stale "new" row: the task may have been started meanwhile (from another row, key or editor).
+  local key = tasks.identity(target)
+  assert(not preparing_tasks[key], tasks.label(target) .. " is being started; delete it once its row shows it")
+  for _, workspace in pairs(M.workspaces) do
+    assert(workspace.source ~= "local" or tasks.identity(workspace) ~= key,
+      tasks.label(target) .. " has a worktree now; refresh the panel and delete it from its row")
+  end
   local owned = collect_task_buffers(target)
   tasks.delete(target)
   wipe_buffers(owned)
@@ -1176,7 +1236,14 @@ function M.delete(workspace)
     git_long(root, "worktree", "remove", "--force", workspace.path)
   end
   -- Task numbers are reused, so the branch goes too; the user confirmed losing its work.
-  M.run({ "git", "branch", "-D", workspace.branch }, root, true)
+  local removed = M.run({ "git", "branch", "-D", workspace.branch }, root, true)
+  -- Optional: the branch may be gone already. One that stays would be adopted, with its commits,
+  -- by a later task with this number: say so.
+  if removed.code ~= 0
+    and M.run({ "git", "rev-parse", "--verify", "--quiet", "refs/heads/" .. workspace.branch }, root, true).code == 0 then
+    notify("Kept branch " .. workspace.branch .. ": " .. vim.trim(removed.stderr or "")
+      .. "; delete it by hand before a new task takes number " .. workspace.number, vim.log.levels.WARN)
+  end
   tasks.delete(workspace)
   workspace.deleted = true
   wipe_buffers(owned_bufs)
@@ -1201,6 +1268,9 @@ function M.continue(workspace)
         .. "worktree with your tools, then report what changed."
     or "Continue this task where you left off in this worktree, then report what changed."
   assert(M.paste(workspace, text, true), "The agent exited before it could be asked to continue")
+  -- Until the agent's next snapshot: a second c must not ask again.
+  job.activity = "working"
+  M.changed()
   notify("Asked " .. tasks.label(workspace) .. " to continue", vim.log.levels.INFO)
 end
 
@@ -1227,18 +1297,20 @@ function M.quit()
       )
       if choice ~= "Stop agents and quit" then return end
       check_buffers()
-      for _, id in ipairs(active) do
-        if M.workspaces[id] then M.stop(M.workspaces[id]) end
+      -- From here no agent starts: a restart or start still waiting would outlive the quit. The
+      -- agents are listed again, as one may have started while the dialog was open.
+      M.quitting = true
+      for id, job in pairs(M.jobs) do
+        if not job.exited and M.workspaces[id] then M.stop(M.workspaces[id]) end
       end
-      assert(
-        vim.wait(4000, function()
-          for _, id in ipairs(active) do
-            if M.jobs[id] and not M.jobs[id].exited then return false end
-          end
-          return true
-        end, 20),
-        "Agents are still stopping; inspect " .. M.key("panel") .. " before quitting"
-      )
+      local stopped = vim.wait(4000, function()
+        for _, job in pairs(M.jobs) do
+          if not job.exited then return false end
+        end
+        return true
+      end, 20)
+      M.quitting = false
+      assert(stopped, "Agents are still stopping; inspect " .. M.key("panel") .. " before quitting")
     end
     vim.cmd.qall()
   end)
@@ -1248,7 +1320,7 @@ function M.status(workspace)
   local job = M.jobs[workspace.id]
   if not job then
     if workspace.finished then return "finished" end
-    if uv.fs_stat(directory(workspace) .. "/owner.json") then return "external" end
+    if external(workspace) then return "external" end
     return uv.fs_stat(workspace.path) and (workspace.started and "stopped" or "prepared") or "missing"
   end
   if workspace.finished and job.exited then return "finished" end
@@ -1395,11 +1467,17 @@ function M.rename(workspace)
       end
     end
     workspace.path, workspace.branch = M.real(path), branch
-    if path ~= old_path then
-      workspace.moved_from = workspace.started and (workspace.moved_from or old_path) or nil
-      move_session(workspace, old_path)
-    end
+    -- Saved before the session moves: the worktree already moved, so the saved path must follow
+    -- even when updating the session file fails.
+    if path ~= old_path then workspace.moved_from = workspace.started and (workspace.moved_from or old_path) or nil end
     M.save(workspace)
+    if path ~= old_path then
+      local moved, session_error = pcall(move_session, workspace, old_path)
+      if not moved then
+        notify("Moved " .. tasks.label(workspace) .. "'s worktree, but its agent session was not updated: "
+          .. tostring(session_error), vim.log.levels.WARN)
+      end
+    end
     if path == old_path then return end
     for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
       if vim.t[tab].taskbay_workspace == workspace.id then
@@ -1412,10 +1490,22 @@ function M.rename(workspace)
       local name = vim.api.nvim_buf_get_name(buf)
       if vim.bo[buf].buftype == "" and under(name, old_path) then
         vim.api.nvim_buf_call(buf, function()
-          vim.cmd("silent keepalt file " .. vim.fn.fnameescape(workspace.path .. name:sub(#old_path + 1)))
-          -- Same content; clears the "not edited" state so plain :w keeps working.
-          if vim.api.nvim_buf_is_loaded(buf) and uv.fs_stat(vim.api.nvim_buf_get_name(buf)) then
-            vim.cmd("silent noautocmd write!")
+          local target = workspace.path .. name:sub(#old_path + 1)
+          vim.cmd("silent keepalt file " .. vim.fn.fnameescape(target))
+          if vim.api.nvim_buf_is_loaded(buf) and uv.fs_stat(target) then
+            -- Rewriting identical content clears the "not edited" state so plain :w keeps working.
+            -- When the file changed on disk (the agent edited it) the unmodified buffer is stale:
+            -- reload it rather than overwrite the agent's work.
+            local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+            local text = table.concat(lines, "\n") .. ((vim.bo[buf].eol and #lines > 0) and "\n" or "")
+            local fd = io.open(target, "rb")
+            local disk = fd and fd:read("*a")
+            if fd then fd:close() end
+            if disk == text and vim.bo[buf].fileformat == "unix" then
+              vim.cmd("silent noautocmd write!")
+            else
+              vim.cmd("silent edit!")
+            end
           end
         end)
       end
@@ -1516,13 +1606,27 @@ function M.setup()
       end
     end,
   })
+  vim.api.nvim_create_autocmd("WinLeave", {
+    group = group,
+    callback = function() left_float = vim.api.nvim_win_get_config(0).relative ~= "" end,
+  })
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = group,
     callback = function()
+      local stopping = {}
       for id, job in pairs(M.jobs) do
-        if not job.exited then vim.fn.jobstop(job.channel) end
+        if not job.exited then
+          vim.fn.jobstop(job.channel)
+          stopping[#stopping + 1] = id
+        end
         close_watcher(job)
         if job.exited then M.unlock(M.workspaces[id]) end
+      end
+      -- Agents stopped here release their locks once they are gone, so the next session does not
+      -- find them owned; one that outlives the wait keeps its lock (start offers recovery).
+      local channels = vim.tbl_map(function(id) return M.jobs[id].channel end, stopping)
+      for index, code in ipairs(#channels > 0 and vim.fn.jobwait(channels, 2000) or {}) do
+        if code ~= -1 then pcall(M.unlock, M.workspaces[stopping[index]]) end
       end
     end,
   })

@@ -74,6 +74,17 @@ T.case("minimal task view, sidecar edits, snapshot intact, publish diffs", funct
   tasks.set_meta(task, legacy)
   text = table.concat(fields.render(task, fields.fields(task)), "\n")
   assert(text:find("author: jacob", 1, true) and text:find("created_at: 2025-01-01", 1, true), text)
+  -- A hand-edited sidecar with values of the wrong type falls back to defaults.
+  local saved_meta = vim.fn.readfile(tasks.meta_path(task))
+  vim.fn.writefile({ vim.json.encode({ labels = "bug", assignees = vim.NIL, milestone = 5, state = vim.NIL,
+    relations = { { kind = "relates_to", target = "#2" }, { kind = "blocks" }, "x", { kind = "blocks", target = "#3" } } }) },
+    tasks.meta_path(task))
+  local odd = fields.fields(task)
+  assert(#odd.labels == 0 and #odd.assignees == 0 and odd.milestone == nil and odd.state == "open"
+    and #odd.relations == 1 and odd.relations[1].target == "#3", vim.inspect(odd))
+  local decorated = vim.api.nvim_create_buf(false, true)
+  fields.decorate(decorated, task)
+  vim.fn.writefile(saved_meta, tasks.meta_path(task))
 
   -- Parsing: keys map to kinds; unknown shapes fail loudly.
   local values = fields.values({

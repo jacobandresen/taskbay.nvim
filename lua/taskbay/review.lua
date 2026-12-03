@@ -40,6 +40,12 @@ function M.preview(ctx)
   ctx.preview:reset()
   if not item then return end
   ctx.preview:set_title(" " .. core.clean(item.file) .. " ")
+  -- Git's whole output is held in memory: a huge file (a log an agent wrote) would stall the editor.
+  local stat = vim.uv.fs_stat(item.cwd .. "/" .. item.file)
+  if stat and stat.size > 5 * 1024 * 1024 then
+    return ctx.preview:set_lines({ ("%s is %.1f MB; open it to inspect it."):format(
+      core.clean(item.file), stat.size / 1024 / 1024) })
+  end
   ctx.preview:set_lines({ "Loading diff..." })
   core.task(function()
     local argv = { "git", "--literal-pathspecs", "--no-pager", "diff", "--no-color", "--no-ext-diff", "--no-textconv" }
@@ -73,7 +79,13 @@ function M.review(workspace, scope)
   local path = workspace and workspace.path or core.root()
   local selected_scope = scope or "working"
   core.task(function()
-    if workspace then core.validate(workspace) end
+    if workspace then
+      core.validate(workspace)
+    else
+      -- Git names changes from the top of the repository, which the root (LazyVim's, in a
+      -- monorepo) can sit below: list, preview and open them all from there.
+      path = core.real(vim.trim(core.git(path, "rev-parse", "--show-toplevel")))
+    end
     local rows = core.files(workspace or { path = path }, selected_scope)
     if #rows == 0 and workspace and not scope then
       rows = core.files(workspace, "issue")

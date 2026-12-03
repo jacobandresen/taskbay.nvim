@@ -194,6 +194,15 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(core.accept_status(a, job, vim.tbl_extend("force", snapshot, { run = job.run, sequence = 12, activity = "waiting" })))
   assert(messages[#messages]:find("is waiting for your input", 1, true), "Background waiting notifies the user")
   assert(core.accept_status(a, job, vim.tbl_extend("force", snapshot, { run = job.run, sequence = 13, activity = "working" })))
+  for _, bad in ipairs({ math.huge, 13.5, 2 ^ 53 }) do
+    assert(not core.accept_status(a, job, vim.tbl_extend("force", snapshot, { run = job.run, sequence = bad })),
+      "An infinite, fractional or huge sequence would freeze tracking: " .. bad)
+  end
+  assert(core.accept_status(a, job, vim.tbl_extend("force", snapshot,
+    { run = job.run, sequence = 14, activity = "working", outcome = vim.NIL })))
+  assert(job.outcome == nil and job.sequence == 14, "A null outcome is no outcome")
+  assert(a.session:find("^%a+%-" .. a.id .. "%-%x%x%x%x%x%x%x%x$"),
+    "Session ids are unique per conversation, so pi never reopens an old one: " .. a.session)
   vim.api.nvim_set_current_tabpage(tab_b)
   vim.api.nvim_set_current_tabpage(tab_a)
   assert(vim.api.nvim_get_current_buf() == core.jobs[a.id].buf,
@@ -359,6 +368,12 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
     vim.fn.writefile(vim.fn["repeat"]({ "x" }, 10001), a.path .. "/big.txt")
     assert(preview({ file = "big.txt", untracked = true })[1]:find("truncated to 10,000", 1, true))
     vim.fn.delete(a.path .. "/big.txt")
+    local huge = assert(io.open(a.path .. "/huge.log", "wb"))
+    huge:write(("x"):rep(6 * 1024 * 1024))
+    huge:close()
+    assert(preview({ file = "huge.log", untracked = true })[1]:find("huge.log is 6.0 MB; open it", 1, true),
+      "A huge file is not diffed into memory")
+    vim.fn.delete(a.path .. "/huge.log")
     assert(preview({ file = "absent.txt" })[1]:find("No textual diff", 1, true))
     -- Picker actions: refresh, scope switch, and confirm on deleted and present files.
     local function next_picker(title)
@@ -386,8 +401,14 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
       return (q and q.opts.title:find("issue changes", 1, true)) or messages[#messages]:find("No issue changes", 1, true)
     end, 10), "The scope key switches to the recorded base")
     for _, q in ipairs(Snacks.picker.get()) do q:close() end
+    -- From a root below the repository's top (a monorepo package), changes are still named from the top.
+    vim.fn.mkdir(temp .. "/repo/pkg", "p")
+    local root_fn = core.root
+    core.root = function() return temp .. "/repo/pkg" end
     require("taskbay.review").review(nil)
+    core.root = root_fn
     p = next_picker("working changes")
+    assert(p.opts.cwd == core.real(temp .. "/repo"), "The repository-wide picker works from its top: " .. p.opts.cwd)
     p.opts.actions.issue_scope(p)
     assert(messages[#messages]:find("requires a task workspace", 1, true))
     local files = core.files
@@ -527,6 +548,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
       and table.concat(vim.fn.readfile(core.directory(a) .. "/paste.txt"), "\n") or ""
     return text:find("left the worktree unchanged", 1, true) ~= nil
   end, 10), "A 'no changes' task is asked to implement now")
+  expect_error(function() core.continue(a) end, "continue once it is idle") -- asked once, not twice
   core.stop(a)
   assert(vim.wait(4000, function() return core.jobs[a.id].exited end, 10))
 
@@ -601,6 +623,20 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   write(bad .. "/workspace.json", { "{}" })
   dofile(vim.api.nvim_get_runtime_file("lua/taskbay/core.lua", false)[1]).load()
   assert(last("Cannot restore workspace metadata"), "Invalid saved metadata is reported, not loaded")
+  local function saved(fields)
+    return vim.json.encode(vim.tbl_extend("force", { version = 1, id = ("f"):rep(24), path = "/x", common = "/x/.git",
+      repo = "r", host = "local", title = "T", branch = "b", base_ref = "main", base_sha = "0", session = "s",
+      number = 9 }, fields))
+  end
+  write(bad .. "/workspace.json", { saved({ session_file = 5 }) })
+  local fresh = dofile(vim.api.nvim_get_runtime_file("lua/taskbay/core.lua", false)[1])
+  fresh.load()
+  assert(last("Cannot restore workspace metadata") and not fresh.workspaces[("f"):rep(24)],
+    "An optional field of the wrong type rejects the saved workspace")
+  write(bad .. "/workspace.json", { saved({ title = "Two\nlines" }) })
+  fresh = dofile(vim.api.nvim_get_runtime_file("lua/taskbay/core.lua", false)[1])
+  fresh.load()
+  assert(fresh.workspaces[("f"):rep(24)].title == "Two lines", "Restored titles stay on one line")
   vim.fn.delete(bad, "rf")
 
   -- A branch checked out elsewhere is reused only on request and never while locked.
@@ -608,6 +644,12 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   git("worktree", "add", "-b", tasks.branch({ source = repo.source, host = repo.host, repo = repo.repo, number = 77 }),
     elsewhere, "HEAD")
   fails(function() core.prepare(repo, { number = 77, title = "Elsewhere" }, "main") end, "already checked out")
+  -- The main checkout on a task's branch is never adopted as that task's worktree.
+  local main_branch = vim.trim(git("branch", "--show-current"))
+  git("switch", "-q", "-c", tasks.branch({ source = repo.source, host = repo.host, repo = repo.repo, number = 978 }))
+  fails(function() core.prepare(repo, { number = 978, title = "In main" }, "main", true) end,
+    "is checked out in the main checkout")
+  git("switch", "-q", main_branch)
   git("worktree", "lock", elsewhere)
   fails(function() core.prepare(repo, { number = 77, title = "Elsewhere" }, "main", true) end, "Worktree is locked")
   git("worktree", "unlock", elsewhere)
@@ -680,6 +722,10 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   core.choose = function() return "Cancel" end
   await(function() core.restart(a) end)
   assert(core.jobs[a.id] == job and not job.exited, "A cancelled restart changes nothing")
+  -- Once quitting, no agent starts.
+  core.quitting = true
+  expect_error(function() await(function() core.start(a) end) end, "Taskbay is quitting")
+  core.quitting = false
   core.choose = choose
   -- Quitting stops live agents and closes their watchers.
   vim.api.nvim_exec_autocmds("VimLeavePre", { group = "taskbay" })
@@ -781,6 +827,15 @@ T.case("failed writes leave no temporary files; renames work without hard links"
   local name = tasks.rename(task)
   vim.uv.fs_link = fs_link
   assert(name:find("unlinked", 1, true) and not vim.uv.fs_stat(path), name)
+end)
+
+T.case("winbar text is literal, even with statusline items in it", function()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_win_set_buf(0, buf)
+  core.winbar(buf, " repo%{1+1}%= 100% ")
+  local shown = vim.api.nvim_eval_statusline(vim.wo.winbar, { winid = 0, use_winbar = true }).str
+  assert(shown == " repo%{1+1}%= 100% ", shown)
+  vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(true, false))
 end)
 
 T.done("taskbay core: routing, Git scopes, lifecycle, context, stop/resume and dashboard passed")

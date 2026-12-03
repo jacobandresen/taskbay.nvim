@@ -530,11 +530,12 @@ function M.dashboard()
     x = inline_run(core.stop),
     c = inline_run(core.continue),
     d = action(review.review),
-    v = action(function(w)
+    -- In a task: a missing worktree is then reported, not raised out of the key mapping.
+    v = run(function(w)
       core.open(w)
       edit.open(w)
     end, function(entry) edit.open(draft_target(entry)) end),
-    f = action(function(w)
+    f = run(function(w)
       if core.current() ~= w then core.open(w) end
       fields.open(w)
     end, function(entry) fields.open(draft_target(entry)) end),
@@ -687,6 +688,17 @@ function M.toggle_remote()
   end
 end
 
+-- Keys that work in standby and once set up.
+local function entry_maps()
+  local keys = core.settings().keys
+  return {
+    { keys.panel, M.dashboard, "Task Workspaces" },
+    { keys.new, function() new_task() end, "New Task" },
+    { keys.agent, function() require("taskbay.terminal").toggle(true) end, "Agent: Start / Focus / Hide" },
+    { keys.remote, M.toggle_remote, "Toggle the Issue Tracker" },
+  }
+end
+
 -- Outside a single Git repository Taskbay waits in standby: its entry points explain what it
 -- needs, and it starts on the first use from inside one, or as soon as :cd or a buffer enters one.
 function M.standby()
@@ -705,13 +717,7 @@ function M.standby()
     end
     return true
   end
-  local keys = core.settings().keys
-  for _, map in ipairs({
-    { keys.panel, M.dashboard, "Task Workspaces" },
-    { keys.new, function() new_task() end, "New Task" },
-    { keys.agent, function() require("taskbay.terminal").toggle(true) end, "Agent: Start / Show / Hide" },
-    { keys.remote, M.toggle_remote, "Toggle the Issue Tracker" },
-  }) do
+  for _, map in ipairs(entry_maps()) do
     vim.keymap.set("n", map[1], function() if start() then map[2]() end end, { desc = map[3] })
   end
   -- Each stand-in replays itself once setup has defined the real command.
@@ -778,17 +784,14 @@ function M.setup()
   end
   refresh_dynamic_maps()
   -- Keys that always work; the panel holds every per-task action.
-  for _, map in ipairs({
-    { keys.panel, M.dashboard, "Task Workspaces" },
-    { keys.new, function() new_task() end, "New Task" },
-    { keys.agent, function() agents.toggle(true) end, "Agent: Start / Show / Hide" },
+  local maps = vim.list_extend(entry_maps(), {
     { keys.toggle, function()
       vim.cmd.stopinsert()
       agents.toggle()
     end, "Hide / Show the Agent", { "n", "t" } },
     { keys.quit, core.quit, "Stop Agents and Quit" },
-    { keys.remote, M.toggle_remote, "Toggle the Issue Tracker" },
-  }) do
+  })
+  for _, map in ipairs(maps) do
     vim.keymap.set(map[4] or "n", map[1], map[2], { desc = map[3] })
   end
   -- setup() can run again (a second require("taskbay").setup()); keep a single poll.

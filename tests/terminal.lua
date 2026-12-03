@@ -7,7 +7,10 @@ vim.fn.mkdir(bin, "p")
 _G.LazyVim = { root = function() return root end }
 local notes, calls, sent = {}, {}, {}
 vim.notify = function(message) notes[#notes + 1] = message end
-vim.api.nvim_chan_send = function(channel, text) sent[#sent + 1] = { channel = channel, text = text } end
+vim.api.nvim_chan_send = function(channel, text)
+  if channel == "closed" then error("Can't send data to closed stream") end
+  sent[#sent + 1] = { channel = channel, text = text }
+end
 local core = { jobs = {}, live_count = 0 }
 function core.current() return core.workspace end
 function core.live() return core.live_count end
@@ -68,6 +71,19 @@ agents.toggle()
 assert(toggled.cmd[1] == "pi" and toggled.options.cwd == root
   and toggled.options.win.wo.winbar:find("Pi (standalone)", 1, true),
   "Plain pi toggles a Snacks terminal in the root with a standalone winbar")
+local focused
+term.attached, term.win, toggled = true, vim.api.nvim_get_current_win(), nil
+function term:win_valid() return true end
+function term:focus() focused = true end
+agents.toggle(true)
+assert(toggled and not focused, "The agent key in the standalone agent's own window hides it")
+vim.cmd("vsplit")
+term.win, toggled = vim.fn.win_getid(2), nil
+agents.toggle(true)
+assert(focused and not toggled, "The agent key focuses a visible standalone agent from another window")
+function term:focus() end
+term.attached, term.win = false, nil
+vim.cmd("only")
 vim.env.PATH = path
 
 -- toggle inside a task tab.
@@ -162,5 +178,11 @@ core.jobs.w.model = "ollama/m"
 agents.review()
 assert(sent[1].channel == 7 and sent[1].text:find("model: ollama/m and", 1, true) and calls[1] == "show")
 assert(notes[#notes]:find("Review request pasted", 1, true))
+-- The channel closes before on_exit marks the job exited: a send or review then only explains.
+reset(workspace, { channel = "closed", model = "ollama/m" })
+expect("The agent has exited", agents.review)
+source("closed.txt", { "x" })
+expect("The agent has exited", function() agents.send(false) end)
+assert(#sent == 0 and #calls == 0, "Nothing is sent and the agent is not shown")
 
 T.done("taskbay terminal: toggle, send and review paths covered")

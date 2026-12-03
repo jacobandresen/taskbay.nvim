@@ -27,4 +27,15 @@ for _, case in ipairs({ { "unpadded", 11 }, { "unordered", 1001 } }) do
   end)
 end
 
+T.case("numbers held by a workspace are not reused", function()
+  local core = require("taskbay.core")
+  local repository = T.create_repository("held")
+  core.workspaces.held = { source = "local", task_root = repository.root, number = 7 }
+  core.workspaces.other = { source = "local", task_root = repository.root .. "-elsewhere", number = 40 }
+  core.workspaces.issue = { source = "github", number = 90 }
+  local created = tasks.create(repository, "After a deleted file")
+  core.workspaces.held, core.workspaces.other, core.workspaces.issue = nil, nil, nil
+  assert(created.number == 8, "Expected ID 8 after the held number 7, got " .. created.number)
+end)
+
 T.done("regression #3: task IDs follow the numeric maximum")
