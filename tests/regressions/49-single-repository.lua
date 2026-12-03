@@ -81,6 +81,7 @@ T.case("standby explains itself, then starts on :cd into a repository", function
   vim.cmd.cd(repo)
   assert(said("Taskbay is ready in", first), table.concat(T.messages, "\n"))
   assert(next(vim.fn.maparg(keys.toggle, "n", false, true)) ~= nil, "Taskbay set itself up")
+  assert(#vim.api.nvim_get_autocmds({ group = "taskbay" }) > 0, "Setup must install core lifecycle autocmds")
   vim.cmd.cd(empty) -- leaving does not stop a started Taskbay
   assert(vim.fn.exists(":TaskbayQuit") == 2)
 end)
@@ -91,6 +92,18 @@ T.case("standby starts when a buffer of a repository is opened", function()
   assert(vim.fn.exists(":TaskbayQuit") == 2 and vim.api.nvim_get_commands({}).TaskbayQuit.nargs == "*")
   local first = #T.messages + 1
   vim.cmd.edit(vim.fn.fnameescape(repo .. "/README.md"))
+  assert(said("Taskbay is ready in", first) and vim.api.nvim_get_commands({}).TaskbayQuit.nargs == "0",
+    table.concat(T.messages, "\n"))
+end)
+
+T.case("standby starts on :cd even when a file outside Git is open", function()
+  local outside = empty .. "/notes.txt"
+  vim.fn.writefile({ "note" }, outside)
+  vim.cmd.cd(empty)
+  vim.cmd.edit(vim.fn.fnameescape(outside))
+  require("taskbay.ui").standby()
+  local first = #T.messages + 1
+  vim.cmd.cd(repo)
   assert(said("Taskbay is ready in", first) and vim.api.nvim_get_commands({}).TaskbayQuit.nargs == "0",
     table.concat(T.messages, "\n"))
 end)

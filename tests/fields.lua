@@ -66,6 +66,8 @@ T.case("minimal task view, sidecar edits, snapshot intact, publish diffs", funct
     assert(text:find(needle, 1, true), "Fields render missing '" .. needle .. "':\n" .. text)
   end
   assert(not text:find("Original comment", 1, true), "The fields tab shows counts, not comment bodies")
+  local plain_render = table.concat(fields.render(task, { labels = {}, assignees = {}, state = "open", relations = {}, readonly = {} }), "\n")
+  assert(not plain_render:find("read only", 1, true), "Omit empty read-only section when no metadata exists")
   -- A sidecar imported before the tracker drivers has only GitHub's raw issue.
   local legacy = tasks.get_meta(task)
   legacy.details = nil
@@ -99,12 +101,28 @@ T.case("minimal task view, sidecar edits, snapshot intact, publish diffs", funct
   local task_buf = vim.api.nvim_get_current_buf()
   await(function() fields.open(task) end)
   assert(vim.b.taskbay_fields_for == tasks.identity(task), "The fields buffer records its task")
-  -- Tab flips between Task and Fields from both sides.
+  assert(vim.api.nvim_win_get_cursor(0)[1] == 3, "Fields opens with cursor on the first editable field")
+  -- Tab flips between Task and Fields from both sides; leaving to a plain buffer clears the Taskbay winbar.
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Tab>", true, false, true), "x", false)
-  assert(vim.api.nvim_get_current_buf() == task_buf, "Tab in Fields returns to the Task tab")
+  assert(vim.api.nvim_get_current_buf() == task_buf and vim.wo.winbar:find("Task", 1, true),
+    "Tab in Fields returns to the Task tab with its winbar")
+  local plain = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(plain)
+  assert(vim.wo.winbar == "", "Switching to a regular buffer must not keep Taskbay's winbar")
+  vim.api.nvim_set_current_buf(task_buf)
+  assert(vim.wo.winbar:find("Task", 1, true), "Returning to the Task buffer restores its winbar")
+  vim.api.nvim_buf_delete(plain, { force = true })
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Tab>", true, false, true), "x", false)
   assert(vim.wait(2000, function() return vim.b.taskbay_fields_for == tasks.identity(task) end, 10),
     "Tab in the Task tab opens Fields")
+  vim.api.nvim_buf_set_lines(0, 2, 3, false, { "labels: bug, draft" })
+  local before_close = #messages
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Tab>", true, false, true), "x", false)
+  assert(vim.api.nvim_get_current_buf() == task_buf and #messages > before_close
+    and messages[#messages]:find("Unsaved field edits kept", 1, true),
+    "Leaving modified Fields warns that edits are unsaved")
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Tab>", true, false, true), "x", false)
+  assert(vim.wait(2000, function() return vim.b.taskbay_fields_for == tasks.identity(task) end, 10))
   vim.api.nvim_buf_set_lines(0, 0, -1, false, {
     "# Fields — " .. tasks.label(task), "",
     "labels: bug, ui", "assignees: kate", "milestone: v1", "state: open",
@@ -169,7 +187,7 @@ T.case("minimal task view, sidecar edits, snapshot intact, publish diffs", funct
   -- Publish pushes title, body and the field diffs, then clears the overlay.
   await(function()
     fields.close(target) -- back to the Task tab; publish acts on the task buffer
-    assert(vim.b.taskbay_task and vim.b.taskbay_task.target.number == 42, "q / Space af returns to the Task tab")
+    assert(vim.b.taskbay_task and vim.b.taskbay_task.target.number == 42, "Tab returns to the Task tab")
     assert(vim.api.nvim_buf_get_name(0):find("%.md$", 1, true) == nil or vim.fn.filereadable(vim.api.nvim_buf_get_name(0)) == 1,
       "The task buffer exists")
   end)

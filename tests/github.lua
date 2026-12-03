@@ -142,6 +142,20 @@ H.run("taskbay github: enabled, browsed, viewed, edited fields, published, impor
   confirm("Create", "Create GitHub issue")
   wait_for("The command creates another issue", message("Created octo/project#4"), 15000)
 
+  step("S in the panel syncs ALL GitHub issues (open and closed) without duplicating #2")
+  panel()
+  keys("S")
+  confirm("Sync", "Sync issues")
+  wait_for("S syncs all remaining GitHub issues including closed #1",
+    message("Synced GitHub issues: 3 imported, 0 updated, 1 unchanged"), 15000)
+  local synced_files = vim.fn.readdir(H.repo .. "/.tasks")
+  assert(#synced_files == 8, "4 issues produce 4 Markdown + 4 JSON files: " .. vim.inspect(synced_files))
+  panel()
+  keys("S")
+  confirm("Sync", "Sync issues")
+  wait_for("A second sync reports everything already in sync",
+    message("All 4 GitHub issues are already in sync"), 15000)
+
   step("Space a G turns it off again")
   keys("<Esc><Space>aG")
   wait_for("Space a G disables GitHub", message("Taskbay GitHub integration disabled"))

@@ -4,18 +4,30 @@ local M = {}
 local core = require("taskbay.core")
 local tasks = require("taskbay.store")
 
-function M.layout()
+local STATUS_HL = { A = "DiagnosticOk", ["?"] = "DiagnosticOk", D = "DiagnosticError" }
+
+local function format_row(item)
+  local status, tag, path = item.text:match("^(%S+) (%[%S+%]) (.+)$")
+  return {
+    { status .. " ", STATUS_HL[status:sub(1, 1)] or "DiagnosticWarn" },
+    { tag .. " ", "Comment" },
+    { path },
+  }
+end
+
+local function layout()
   return {
     layout = {
       box = "horizontal",
       width = 0,
       height = 0.9,
-      { win = "preview", title = "{preview}", border = true },
+      { win = "preview", title = "{preview}", border = true,
+        footer = " Enter open  C-g working/base  C-r refresh ", footer_pos = "center" },
       {
         box = "vertical",
         width = vim.o.columns < 90 and 0.25 or 0.3,
         border = true,
-        title = " Changed Files ",
+        title = "{title}",
         { win = "input", height = 1, border = "bottom" },
         { win = "list", border = "none" },
       },
@@ -26,7 +38,8 @@ end
 function M.preview(ctx)
   local item = ctx.item
   ctx.preview:reset()
-  ctx.preview:set_title(core.clean(item.file))
+  if not item then return end
+  ctx.preview:set_title(" " .. core.clean(item.file) .. " ")
   ctx.preview:set_lines({ "Loading diff..." })
   core.task(function()
     local argv = { "git", "--literal-pathspecs", "--no-pager", "diff", "--no-color", "--no-ext-diff", "--no-textconv" }
@@ -62,23 +75,27 @@ function M.review(workspace, scope)
   core.task(function()
     if workspace then core.validate(workspace) end
     local rows = core.files(workspace or { path = path }, selected_scope)
+    if #rows == 0 and workspace and not scope then
+      rows = core.files(workspace, "issue")
+      if #rows > 0 then selected_scope = "issue" end
+    end
     if #rows == 0 then
-      vim.notify("No " .. selected_scope .. " changes", vim.log.levels.INFO, { title = "Taskbay Review" })
+      core.notify("No " .. selected_scope .. " changes", vim.log.levels.INFO)
       return
     end
     Snacks.picker({
-      title = (workspace and (tasks.label(workspace) .. " - ") or "")
-        .. selected_scope
-        .. " changes",
+      title = (" %s changes (%d)%s "):format(
+        selected_scope, #rows, workspace and (" · " .. tasks.label(workspace)) or ""),
       cwd = path,
       items = rows,
-      format = "text",
+      format = format_row,
       preview = M.preview,
-      layout = M.layout(),
+      layout = layout(),
       previewers = { diff = { style = "syntax" } },
       confirm = function(picker, item)
-        if item and item.status and item.status:sub(1, 1) == "D" then
-          vim.notify("Deleted file; inspect its diff in the preview", vim.log.levels.INFO)
+        if not item then return end
+        if item.status and item.status:sub(1, 1) == "D" then
+          core.notify("Deleted file; inspect its diff in the preview", vim.log.levels.INFO)
           return
         end
         picker:close()
@@ -86,12 +103,12 @@ function M.review(workspace, scope)
         -- The agent's window is pinned to its terminal: open the file beside it instead.
         if vim.wo.winfixbuf or vim.bo.buftype == "terminal" then vim.cmd("botright vsplit") end
         -- magic.file = false: the name is taken literally (no backtick shell commands, no %, # or $VAR).
-        if item then vim.api.nvim_cmd({ cmd = "edit", args = { path .. "/" .. item.file }, magic = { file = false } }, {}) end
+        vim.api.nvim_cmd({ cmd = "edit", args = { path .. "/" .. item.file }, magic = { file = false } }, {})
       end,
       actions = {
         issue_scope = function(picker)
           picker:close()
-          if not workspace then return vim.notify("Base comparison requires a task workspace", vim.log.levels.WARN) end
+          if not workspace then return core.notify("Base comparison requires a task workspace", vim.log.levels.WARN) end
           M.review(workspace, selected_scope == "working" and "issue" or "working")
         end,
         refresh_issue = function(picker)

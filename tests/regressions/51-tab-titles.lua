@@ -28,7 +28,7 @@ end)
 
 T.case("long titles are clipped with an ellipsis", function()
   local text = label({ title = "A very long task title that keeps going on and on" })
-  assert(text:find("repo#42 A very long task title th...", 1, true), text)
+  assert(text:find("repo#42 A very long task title that…", 1, true), text)
   assert(not text:find("on and on", 1, true), text)
 end)
 

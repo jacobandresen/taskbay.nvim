@@ -21,7 +21,7 @@ ISSUE_FIELDS = {
 REPO_FIELDS = {"nameWithOwner", "url", "defaultBranchRef", "name", "owner", "id"}
 FLAGS = {  # value-taking flags per command; True marks a boolean flag
     ("repo", "view"): {"--json": False},
-    ("issue", "list"): {"--repo": False, "--limit": False, "--json": False, "--search": False, "--state": False},
+    ("issue", "list"): {"--repo": False, "--limit": False, "--json": False, "--search": False, "--state": False, "--assignee": False},
     ("issue", "view"): {"--repo": False, "--json": False},
     ("issue", "edit"): {
         "--repo": False, "--title": False, "--body": False, "--body-file": False, "--add-label": False,
@@ -90,7 +90,11 @@ def main():
         print(json.dumps({k: data.get(k) for k in fields(flags, REPO_FIELDS)}))
     elif command == ("issue", "list"):
         wanted = fields(flags, ISSUE_FIELDS)
-        found = [i for i in issues.values() if i["state"] == "OPEN"]
+        state_filter = (one(flags, "--state") or "open").lower()
+        found = [
+            i for i in issues.values()
+            if state_filter == "all" or i["state"].lower() == state_filter
+        ]
         query = one(flags, "--search")
         if query:
             found = [i for i in found if query.lower() in (i["title"] + i["body"]).lower()]

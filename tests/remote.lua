@@ -30,7 +30,7 @@ package.loaded["taskbay.remotes.fake"] = {
     return { source = "fake", host = repo.host, repo = repo.repo, number = 8, title = title, url = "https://fake.example/8" }
   end,
 }
-local core, tasks, ui = require("taskbay.core"), require("taskbay.store"), require("taskbay.ui")
+local core, tasks = require("taskbay.core"), require("taskbay.store")
 local editor, fields = require("taskbay.editor"), require("taskbay.fields")
 local choice
 core.choose = function(items) return choice or items[2] end
@@ -75,6 +75,16 @@ T.case("drafts, fields, publish, import and export through a second driver", fun
   await(function() require("taskbay.remote").export_task(imported) end)
   assert(vim.wait(5000, function() return last("Created team/proj#8") end, 10), table.concat(messages, "\n"))
   assert(issues[8].title == imported.title, vim.inspect(issues[8]))
+
+  -- Sync through the custom driver fetches full details when list() omits body.
+  issues[9] = { number = 9, title = "Synced fake", body = "Synced body", url = "https://fake.example/9",
+    state = "open", labels = {}, assignees = {} }
+  package.loaded["taskbay.remotes.fake"].list = function()
+    return { { number = 7, title = issues[7].title }, { number = 9, title = issues[9].title } }
+  end
+  choice = "Sync issues"
+  await(function() require("taskbay.remote").sync_issues() end)
+  assert(vim.wait(5000, function() return last("Synced Fake issues: 1 imported") end, 10), table.concat(messages, "\n"))
 end)
 
 T.done("taskbay remote: a second tracker driver serves drafts, fields, publish, import and export")

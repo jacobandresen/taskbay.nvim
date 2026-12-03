@@ -338,16 +338,16 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   wait_for("The panel lists task 2", "return e2e.dashboard_row(2) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(2), 0 })")
   keys("x")
-  wait_for("Task 2 must stop and release its slot", [[
+  wait_for("Task 2 must stop and release its slot while keeping the panel open", [[
     local core = require("taskbay.core")
     local workspace = e2e.by_number(2)
+    local lines = e2e.float_lines("Task Workspaces")
+    local row = e2e.dashboard_row(2)
     return e2e.job(2).exited and core.status(workspace) == "stopped" and e2e.live() == 2
       and not vim.uv.fs_stat(core.directory(workspace) .. "/owner.json")
+      and lines ~= nil and row ~= nil and lines[row]:find("stopped", 1, true) ~= nil
   ]])
   assert(uv.fs_stat(worktree(2) .. "/AGENT_RESULT.md"), "Stopping keeps the agent's work")
-  keys("<Esc><Space>aw")
-  wait_for("Dashboard", "return e2e.dashboard_row(4) ~= nil")
-  wait_for("The panel lists task 4", "return e2e.dashboard_row(4) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(4), 0 })")
   keys("p")
   wait_for("Task 4 must take the free slot", [[

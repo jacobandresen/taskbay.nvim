@@ -1,6 +1,6 @@
 -- #13: one malformed task file is reported and skipped; the other tasks stay listed.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-13" })
-local core, tasks = require("taskbay.core"), require("taskbay.store")
+local tasks = require("taskbay.store")
 
 for _, layout in ipairs({ "no_blank_line", "orphan_sidecar" }) do
   T.case(layout, function()

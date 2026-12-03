@@ -1,15 +1,16 @@
 -- The agent terminal outside the task panel: show / hide a task's agent, a standalone
 -- agent elsewhere, and sending files, selections and review requests to it.
 local M = {}
+local core = require("taskbay.core")
 
-local function command() return require("taskbay.core").agent().terminal() end
+local function command() return core.agent().terminal() end
 
 -- Bracketed paste of text. An end-of-paste marker inside the text would end the paste early and
 -- type the rest as keys, so it is removed.
 function M.bracketed(text) return "\27[200~" .. (text:gsub("\27%[201~", "")) .. "\27[201~" end
 
 local function opts()
-  local cwd = require("taskbay.core").root()
+  local cwd = core.root()
   -- Inside the agent's own terminal, keep the directory it was opened with: Snacks finds a terminal
   -- by command, directory and count, and the terminal buffer's own root can differ (#25, #14).
   local term = vim.b.snacks_terminal
@@ -22,14 +23,18 @@ local function opts()
     win = {
       position = "right",
       width = 0.5,
-      wo = { number = false, relativenumber = false, signcolumn = "no" },
+      wo = {
+        number = false,
+        relativenumber = false,
+        signcolumn = "no",
+        winbar = " \u{f085} " .. core.agent().title .. " (standalone) ",
+      },
     },
   }
 end
 
 -- resume: a stopped task's leftover terminal starts (resumes) the agent in its place instead of hiding.
 function M.toggle(resume)
-  local core = require("taskbay.core")
   local workspace = core.current()
   if workspace then
     local job = core.jobs[workspace.id]
@@ -54,9 +59,9 @@ function M.toggle(resume)
     return core.task(function() core.start(workspace) end)
   end
   local argv = command()
-  if vim.fn.executable(argv[1]) ~= 1 then return vim.notify(argv[1] .. " is not installed", vim.log.levels.WARN) end
+  if vim.fn.executable(argv[1]) ~= 1 then return core.notify(argv[1] .. " is not installed", vim.log.levels.WARN) end
   if not Snacks then
-    return vim.notify("Snacks is not available yet; try again shortly", vim.log.levels.WARN)
+    return core.notify("Snacks is not available yet; try again shortly", vim.log.levels.WARN)
   end
   Snacks.terminal.toggle(argv, opts())
 end
@@ -70,9 +75,7 @@ local function running()
 end
 
 -- True while context can be sent: a managed agent runs or an agent terminal exists.
-function M.available()
-  return require("taskbay.core").live() > 0 or running() ~= nil
-end
+function M.available() return core.live() > 0 or running() ~= nil end
 
 -- The exact text to transfer: whole file, whole selected lines, or the precise
 -- character-wise range (a selection may cover part of one line).
@@ -81,29 +84,34 @@ local function transfer_text()
   local mode = vim.fn.visualmode()
   -- getregion keeps a multibyte last character whole; '> marks only its first byte.
   local text = table.concat(vim.fn.getregion(vim.fn.getpos("'<"), vim.fn.getpos("'>"), { type = mode }), "\n")
-  return text, mode == "V" and (" lines %d-%d"):format(first, last_line)
+  local range = mode == "V" and (" lines %d-%d"):format(first, last_line)
     or (" %d:%d-%d:%d"):format(first, vim.fn.col("'<"), last_line, vim.fn.col("'>"))
+  return text, range
 end
 
 function M.send(visual)
-  local core = require("taskbay.core")
   local workspace = core.current()
   local source = vim.api.nvim_get_current_buf()
   if visual then
     if vim.fn.mode():sub(1, 1) == "\22" then
-      return vim.notify("Use a character or line selection, not a rectangular selection", vim.log.levels.WARN)
+      return core.notify("Use a character or line selection, not a rectangular selection", vim.log.levels.WARN)
     end
     vim.cmd("normal! \27")
   end
   local term = not workspace and running() or nil
   local job = workspace and core.jobs[workspace.id]
-  if not term and (not job or job.exited) then return vim.notify("Start the agent with " .. core.key("agent"), vim.log.levels.WARN) end
+  if not term and (not job or job.exited) then
+    return core.notify("Start the agent with " .. core.key("agent"), vim.log.levels.WARN)
+  end
   local file = vim.api.nvim_buf_get_name(source)
-  if file == "" then return vim.notify("Save the buffer first", vim.log.levels.WARN) end
+  if file == "" or vim.bo[source].buftype ~= "" then
+    return core.notify("Save the buffer first", vim.log.levels.WARN)
+  end
   local root = workspace and workspace.path or opts().cwd
   if not core.inside(file, root) then
-    return vim.notify(
-      "This file is outside the current task's worktree; switch task tabs before sending",
+    return core.notify(
+      workspace and "This file is outside the current task's worktree; switch task tabs before sending"
+        or "This file is outside the agent's directory",
       vim.log.levels.WARN
     )
   end
@@ -112,7 +120,7 @@ function M.send(visual)
   local content, label = table.concat(vim.api.nvim_buf_get_lines(source, 0, -1, false), "\n"), ""
   if visual then content, label = transfer_text() end
   if #content > 100000 then
-    return vim.notify("Context is larger than 100 KB; send a smaller selection", vim.log.levels.WARN)
+    return core.notify("Context is larger than 100 KB; send a smaller selection", vim.log.levels.WARN)
   end
   local text = ("File: %s%s (%sbuffer snapshot)\n```%s\n%s\n```\n"):format(
     vim.json.encode(path),
@@ -131,16 +139,18 @@ function M.send(visual)
 end
 
 function M.review()
-  local core = require("taskbay.core")
   local workspace = core.current()
   local job = workspace and core.jobs[workspace.id]
-  if not job or job.exited then return vim.notify("Start the task's agent with " .. core.key("agent") .. " first", vim.log.levels.WARN) end
+  if not job or job.exited then
+    return core.notify("Start the task's agent with " .. core.key("agent") .. " first", vim.log.levels.WARN)
+  end
   if not job.model or job.model == "" then
-    return vim.notify("The agent has not reported its active model yet; inspect its terminal", vim.log.levels.WARN)
+    return core.notify("The agent has not reported its active model yet; inspect its terminal", vim.log.levels.WARN)
   end
   local text = core.agent().review(job.model)
   vim.api.nvim_chan_send(job.channel, M.bracketed(text))
   core.show(workspace)
+  core.notify("Review request pasted into the agent; press Enter there to submit", vim.log.levels.INFO)
 end
 
 return M

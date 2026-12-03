@@ -54,4 +54,38 @@ T.case("an already-missing task file", function()
   T.await(function() return tasks.delete(missing) end)
 end)
 
+T.case("pending and started deletes guard unsaved Fields/Task buffers and wipe clean ones", function()
+  local function expect_error(fn, pattern)
+    local ok, err = pcall(fn)
+    assert(not ok and tostring(err):find(pattern, 1, true), "Expected error '" .. pattern .. "', got " .. tostring(err))
+  end
+  local editor, fields = require("taskbay.editor"), require("taskbay.fields")
+  local pending = tasks.create(repo, "Pending with buffers")
+  local pending_path = tasks.file(pending)
+  T.await(function() editor.open(pending) end)
+  local task_buf = vim.api.nvim_get_current_buf()
+  T.await(function() fields.open(pending) end)
+  local fields_buf = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(fields_buf, 2, 3, false, { "labels: dirty" })
+  expect_error(function() core.delete_pending(pending) end, "Save or discard modified task buffers")
+  assert(not gone(pending_path), "Refused pending delete must keep the task file")
+  vim.bo[fields_buf].modified = false
+  core.delete_pending(pending)
+  assert(gone(pending_path) and not vim.api.nvim_buf_is_valid(task_buf) and not vim.api.nvim_buf_is_valid(fields_buf),
+    "Pending delete removes the file and wipes unmodified Task and Fields buffers")
+
+  local started = tasks.create(repo, "Started with fields")
+  local ws = T.await(function() return core.prepare(repo, started, "HEAD", true) end)
+  T.await(function() editor.open(ws) end)
+  local ws_task_buf = vim.api.nvim_get_current_buf()
+  T.await(function() fields.open(ws) end)
+  local ws_fields_buf = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(ws_fields_buf, 2, 3, false, { "labels: unsaved" })
+  expect_error(function() T.await(function() core.delete(ws) end) end, "Save or discard modified task buffers")
+  vim.bo[ws_fields_buf].modified = false
+  T.await(function() core.delete(ws) end)
+  assert(not vim.api.nvim_buf_is_valid(ws_task_buf) and not vim.api.nvim_buf_is_valid(ws_fields_buf),
+    "Workspace delete wipes unmodified Task and Fields buffers")
+end)
+
 T.done("taskbay delete: pending files, prepared worktrees and persisted sessions passed")

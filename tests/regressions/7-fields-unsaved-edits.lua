@@ -1,12 +1,8 @@
 -- #7: switching away from the Fields tab and back keeps its unsaved edits.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-7" })
-local core, tasks = require("taskbay.core"), require("taskbay.store")
+local tasks = require("taskbay.store")
 local repository = T.create_repository("repo")
 _G.LazyVim = { root = function() return repository.root end }
-local function prepare(title)
-  local task = tasks.create(repository, title)
-  return T.await(function() return core.prepare(repository, task, "main", true) end)
-end
 
 local fields = require("taskbay.fields")
 

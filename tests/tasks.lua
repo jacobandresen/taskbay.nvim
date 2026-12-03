@@ -14,10 +14,6 @@ core.run = function(argv, ...)
   return run(argv, ...)
 end
 local await, expect_error = T.await, T.fails
-local function git(...)
-  local args = { ... }
-  return vim.trim(await(function() return core.git(temp .. "/repo", unpack(args)) end))
-end
 
 T.create_repository("repo", { ["code.txt"] = { "Original" } })
 T.case("offline providers, safe files, editing, new-task launch and session resume", function()
@@ -36,7 +32,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   for _, lines in ipairs({ {}, { "# ", "", "Body" }, { "Title", "", "Body" }, { "# Title", "Body" } }) do
     expect_error(function() tasks.parse(lines) end, "Keep '# Title'")
   end
-  local progress = tasks.actions({ body = "Intro\n- [ ] first\n- [x] second\n* [x] third\n- [ ]\n- plain line" })
+  local progress = tasks.actions({ body = "Intro\n- [ ] first\n- [x] second\n* [X] third\n- [ ]\n- plain line" })
   assert(progress.done == 2 and progress.total == 4, vim.inspect(progress))
   assert(tasks.actions({ body = "no checklist" }).total == 0, "Tasks may have no action list")
   for _, fn in ipairs({
@@ -171,6 +167,8 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
       and vim.api.nvim_buf_get_name(buf):find("001%-search%-checkpoint%.md$") ~= nil
   end, 10), "Task title rename did not settle")
   assert(tasks.get(a).title == "Search checkpoint" and workspace.title == "Search checkpoint")
+  assert(vim.b[buf].taskbay_task.target.title == "Search checkpoint",
+    "Local task save updates the buffer target title for Fields")
   local sent, send = nil, vim.api.nvim_chan_send
   vim.api.nvim_chan_send = function(channel, text)
     assert(channel == job.channel)
@@ -250,7 +248,8 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   end
   assert(core.settings().remote_enabled == false, "Tests run with the GitHub integration off")
   ui.dashboard()
-  assert(dash_desc("e") == "missing" and dash_desc("I") == "missing" and dash_desc("g") == "missing",
+  assert(dash_desc("e") == "missing" and dash_desc("I") == "missing" and dash_desc("S") == "missing"
+    and dash_desc("g") == "missing",
     "The dashboard must not map GitHub actions while the integration is off")
   assert(dash_footer():find("export", 1, true) == nil and dash_footer():find("? help", 1, true),
     ("The footer must not list GitHub actions while the integration is off (footer=%s)"):format(dash_footer()))
@@ -258,16 +257,20 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   assert(dash_footer():find("R restart", 1, true) and dash_footer():find("m finish", 1, true)
     and dash_footer():find("x stop", 1, true) == nil,
     ("The footer must follow the selected row (footer=%s)"):format(dash_footer()))
-  assert(dash_desc("m") == "Finish: Commit, Merge, Mark Finished" and dash_desc("d") == "Working Diff"
+  assert(dash_desc("m") == "Finish: Commit, Merge, Mark Finished" and dash_desc("d") == "Diff"
     and dash_desc("p") == "Start / Resume Agent", "Dashboard keys carry descriptions")
-  for _, key in ipairs({ "a", "E", "Q", "i", "g" }) do
+  for _, key in ipairs({ "a", "D", "E", "Q", "i", "g" }) do
     assert(dash_desc(key) == "missing", "Duplicate or hint key must not be mapped: " .. key)
   end
   local panel_win = vim.api.nvim_get_current_win()
   vim.fn.feedkeys("?", "xt")
-  local help_text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+  local help_lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  local help_text = table.concat(help_lines, "\n")
   assert(help_text:find("n  new task", 1, true) and help_text:find("GitHub is off", 1, true),
     "The help lists creation and says how to enable GitHub")
+  for _, line in ipairs(help_lines) do
+    assert(vim.fn.strdisplaywidth(line) <= 72, "Help line overflows 72-col popup: " .. line)
+  end
   vim.fn.feedkeys("q", "xt")
   assert(vim.api.nvim_get_current_win() == panel_win, "Closing the help returns to the panel")
   -- Space a s appears only while pi runs, Space a v / r only while a task is
@@ -294,9 +297,10 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   assert(core.settings().remote_enabled and not vim.api.nvim_buf_is_valid(dash_buf() or -1),
     "Toggling must close a stale dashboard so its keys rebuild")
   ui.dashboard()
-  assert(dash_desc("e") == "Export to a New GitHub Issue" and dash_desc("I") == "Import GitHub Issues",
-    ("The dashboard maps GitHub actions with descriptions while the integration is on (e=%s I=%s)")
-      :format(dash_desc("e"), dash_desc("I")))
+  assert(dash_desc("e") == "Export to a New GitHub Issue" and dash_desc("I") == "Import GitHub Issues"
+    and dash_desc("S") == "Sync All GitHub Issues",
+    ("The dashboard maps GitHub actions with descriptions while the integration is on (e=%s I=%s S=%s)")
+      :format(dash_desc("e"), dash_desc("I"), dash_desc("S")))
   assert(dash_desc("g") == "missing" and dash_desc("i") == "missing",
     "The dashboard must not offer a task or GitHub issue picker (panel-only selection)")
   ui.toggle_remote() -- restore the off state for the rest of the suite
@@ -425,6 +429,9 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   local draft = tasks.create(repo, "Draft row")
   for i = 1, 5 do tasks.create(repo, "Filler " .. i) end
   panel_select("Draft row")
+  vim.fn.feedkeys("[", "xt")
+  vim.fn.feedkeys("]", "xt")
+  panel_select("Draft row")
   ui.dashboard()
   assert(vim.api.nvim_get_current_buf() == dash_buf(), "Re-opening focuses the open panel")
   assert(vim.wait(3000, function() return vim.api.nvim_get_current_line():find("Draft row", 1, true) ~= nil end, 10),
@@ -482,7 +489,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   tasks.delete(checklist)
   local long = tasks.file(tasks.create(repo, "Long " .. ("x"):rep(200)))
   local own_file = tasks.file(own)
-  assert(panel_select("Long xxx"):find("x...", 1, true), "Long titles are clipped with an ellipsis")
+  assert(panel_select("Long xxx"):find("x…", 1, true), "Long titles are clipped with an ellipsis")
   core.choose = function() return "Cancel" end
   vim.fn.feedkeys("X", "xt")
   assert(vim.wait(2000, function() return #vim.fn.win_findbuf(dash_buf() or -1) == 0 end, 10))

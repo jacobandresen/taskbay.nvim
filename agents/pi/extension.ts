@@ -87,10 +87,21 @@ export default async function (pi: ExtensionAPI) {
     const isSet = (value: unknown) => value !== undefined && value !== null && value !== "null";
     const unknown = Object.entries(input)
       .filter(([key, value]) => isSet(value) && !ALLOWED_FIELDS.has(key));
-    if (event.toolName === "subagent_launch" || unknown.length > 0 || typeof input.agent !== "string"
-      || input.async !== false || (isSet(input.worktree) && input.worktree !== false)
-      || (isSet(input.cwd) && input.cwd !== ctx.cwd)) {
-      return { block: true, reason: "Issue tabs support one foreground subagent per call: set agent, async: false, the current cwd, and an explicit model. No workflow scripts, background jobs, nested launches, or managed worktrees." };
+    if (
+      event.toolName === "subagent_launch" ||
+      unknown.length > 0 ||
+      typeof input.agent !== "string" ||
+      input.async !== false ||
+      (isSet(input.worktree) && input.worktree !== false) ||
+      (isSet(input.cwd) && input.cwd !== ctx.cwd)
+    ) {
+      return {
+        block: true,
+        reason:
+          "Issue tabs support one foreground subagent per call: set agent, async: false, " +
+          "the current cwd, and an explicit model. No workflow scripts, background jobs, " +
+          "nested launches, or managed worktrees.",
+      };
     }
     if (!expectedModel) {
       return { block: true, reason: "No active session model is available; select a model before delegating." };

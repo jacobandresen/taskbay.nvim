@@ -1,12 +1,8 @@
 -- #8: saving Fields reads every line, also when the header is gone and labels is line 1.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-8" })
-local core, tasks = require("taskbay.core"), require("taskbay.store")
+local tasks = require("taskbay.store")
 local repository = T.create_repository("repo")
 _G.LazyVim = { root = function() return repository.root end }
-local function prepare(title)
-  local task = tasks.create(repository, title)
-  return T.await(function() return core.prepare(repository, task, "main", true) end)
-end
 
 local fields = require("taskbay.fields")
 
