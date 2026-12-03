@@ -59,13 +59,22 @@ end
 
 local EDITABLE_KEYS = { "labels", "assignees", "milestone", "state", "relations" }
 
+-- Hand-edited sidecars can hold anything (null, a string for a list, unknown relation kinds):
+-- values of the wrong type fall back to their defaults instead of breaking the editor.
+local function strings(value)
+  return type(value) == "table" and vim.tbl_filter(function(v) return type(v) == "string" end, value) or {}
+end
 local function editable_from(src)
+  local relations = type(src.relations) == "table" and vim.tbl_filter(function(r)
+    return type(r) == "table" and KIND_TEXT[r.kind] ~= nil and type(r.target) == "string"
+  end, src.relations) or {}
   return {
-    labels = src.labels or {},
-    assignees = src.assignees or {},
-    milestone = src.milestone,
-    state = (src.state or "open"):lower(), -- tasks imported before state was normalised hold OPEN
-    relations = src.relations or {},
+    labels = strings(src.labels),
+    assignees = strings(src.assignees),
+    milestone = type(src.milestone) == "string" and src.milestone or nil,
+    -- Tasks imported before state was normalised hold OPEN.
+    state = type(src.state) == "string" and src.state:lower() or "open",
+    relations = relations,
   }
 end
 

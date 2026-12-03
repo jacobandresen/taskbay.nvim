@@ -188,7 +188,6 @@ function M.open(target, reload)
         .. " draft  ·  :write save  ·  Tab fields  ·  " .. core.key("publish")
         .. " publish  ·  " .. core.key("revise") .. " revise ")
     core.winbar(buf, bar)
-    fields.decorate(buf, target)
     if local_task then
       attach_local_autosave(buf, target)
     else
@@ -200,6 +199,8 @@ function M.open(target, reload)
       { buffer = buf, nowait = true, desc = "Fields Tab" })
     vim.keymap.set("n", core.settings().keys.revise, function() M.agent(buf) end,
       { buffer = buf, desc = "Ask the Agent to Edit Task" })
+    -- Last: the buffer is fully wired even if its metadata cannot be shown.
+    fields.decorate(buf, target)
   end)
 end
 
@@ -266,6 +267,9 @@ function M.publish(buf)
       local diffs = M.field_diffs(info.fields, info.issue)
       local action = diffs and "Publish title, body and fields" or "Publish title and body"
       local saved = read(path)
+      -- Fields saved during the confirmation live in the baseline; they must not be published stale
+      -- or overwritten below.
+      local fields_saved = vim.uv.fs_stat(baseline) and read(baseline)
       if core.choose({ "Cancel", action },
         "Publish this draft to " .. identity(info.target) .. "?"
           .. (diffs and ("\nFields: " .. table.concat(M.field_changes(diffs), ", ")) or "")) ~= action then return end
@@ -273,7 +277,8 @@ function M.publish(buf)
       assert(current.title == info.title and (current.body or "") == info.body,
         "Issue changed on " .. tasks.driver(info.target).title
           .. "; publishing was blocked. Review it and use :TaskbayReload before retrying")
-      assert(vim.api.nvim_buf_is_valid(buf) and not vim.bo[buf].modified and read(path) == saved,
+      assert(vim.api.nvim_buf_is_valid(buf) and not vim.bo[buf].modified and read(path) == saved
+        and (vim.uv.fs_stat(baseline) and read(baseline)) == fields_saved,
         "Draft changed during confirmation; review it and publish again")
       local updated, update_error = pcall(tasks.update, info.target, title, body, diffs)
       if not updated then

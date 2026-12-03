@@ -38,7 +38,7 @@ lazy.nvim runs `build.lua`; with other managers, run `:TaskbaySetup` once.
 | `Enter`            | Launch from `HEAD` in a separate worktree and tab |
 | `d` · `c` · `R`    | Inspect diff · continue · restart with current task |
 | `m`                | Commit and merge into your checkout (confirmed) |
-| `Space a p` / `F6` | Show or hide the current tab's agent |
+| `Space a p` / `F6` | Focus, show or hide the current tab's agent |
 
 Up to `max_agents` agents (3) run at once. Extra tasks are prepared; press `p`
 in the panel when a slot is free.

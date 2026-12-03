@@ -209,6 +209,14 @@ providers["local"] = {
       -- The numeric maximum: directory order is not numeric order (1000-b.md sorts before 999-a.md).
       local next_id = 1
       for _, file in ipairs(files) do next_id = math.max(next_id, file.number + 1) end
+      -- A number still held by a workspace (its task file deleted or moved away outside Taskbay) is
+      -- never reused: the new task would inherit that worktree, and deleting the old row its file.
+      local root = core().real(repo.root)
+      for _, workspace in pairs(core().workspaces) do
+        if workspace.source == "local" and workspace.task_root and core().real(workspace.task_root) == root then
+          next_id = math.max(next_id, workspace.number + 1)
+        end
+      end
       local task = {
         source = "local", number = next_id, task_root = repo.root,
         task_file = ("%03d-%s.md"):format(next_id, slug(title)),

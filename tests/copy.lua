@@ -250,6 +250,28 @@ T.case("disabled integration, confirmed import/export, preserved Markdown and or
   assert(tasks.get(imported).title == "Local revision" and tasks.get(imported).body == "Changed while confirming",
     "Sync must preserve diverged local Markdown edits")
   core.workspaces["sync-ws"] = nil
+  -- A sidecar from before v0.2.0 has no synced baseline: its import snapshot stands in, so saved
+  -- local edits are kept rather than replaced by the issue's text.
+  local legacy
+  for _, task in ipairs(tasks.list(repo)) do
+    if tostring(tasks.get_meta(task).origin):match("#44$") then legacy = task end
+  end
+  local legacy_meta = tasks.get_meta(legacy)
+  legacy_meta.synced = nil
+  tasks.set_meta(legacy, legacy_meta)
+  tasks.update(legacy, "Edited before syncing", "Local body")
+  gh_issues[44].body = "Remote change after the old import"
+  action(function() return require("taskbay.remote").sync_issues() end)
+  assert(tasks.get(legacy).title == "Edited before syncing" and messages[#messages]:find("2 kept local edits", 1, true),
+    "Old sidecars keep saved local edits: " .. tostring(messages[#messages]))
+  -- A task file deleted outside Taskbay is reported; sync reports it instead of stopping with a raw error.
+  local orphan = repo.root .. "/.tasks/098.json"
+  vim.fn.writefile({ vim.json.encode({ origin = "github.com/test/repo#999" }) }, orphan)
+  gh_issues[43].title = "Synced despite a broken task"
+  action(function() return require("taskbay.remote").sync_issues() end)
+  vim.fn.delete(orphan)
+  local text = table.concat(messages, "\n")
+  assert(text:find("Could not sync", 1, true) and text:find("098.json", 1, true), text)
 end)
 
 T.done("taskbay copy: disabled integration, confirmed import/export, preserved Markdown and originals passed")

@@ -4,6 +4,44 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-03
+
+Agent focus and hardening against data loss, races and bad input ([#62](https://github.com/jacobandresen/taskbay.nvim/issues/62)).
+
+### Changed
+
+- Entering a running agent's window with window keys or a mouse click lands in its input (Terminal mode); closing the panel or a picker over it keeps the mode it had.
+- `Space a p` focuses a visible agent from another window instead of hiding it; it still hides the agent from its own window.
+- The task tab's key list names the keys out of the agent: the toggle key hides it, `Ctrl-\ Ctrl-n` leaves its input.
+
+### Fixed
+
+- GitHub import and sync work with a default `gh` login: they no longer request `projectItems`, which needs the `read:project` scope.
+- Renaming a worktree no longer overwrites a file the agent changed with an unmodified, stale buffer; the buffer is reloaded instead.
+- A rename whose agent session file cannot be updated still saves the moved worktree path, with a warning.
+- Quitting releases the locks of agents it stopped, so their tasks no longer show as running elsewhere; a lock whose editor and agent are gone no longer shows a task as external.
+- Winbar text is literal: a `%` in a repository's directory name can no longer start a statusline item or expression.
+- Hand-edited task sidecars with values of the wrong type (`null`, a string for a list, unknown relation kinds) fall back to defaults instead of half-opening the task editor.
+- Sending to or reviewing with an agent whose process just exited explains instead of raising; an exited standalone agent is no longer treated as running.
+- Publishing refuses when Fields were saved during its confirmation, instead of publishing them stale and overwriting them.
+- A failed buffer reload during issue sync no longer leaves later saves skipping the task rename.
+- A new task never reuses a number still held by a workspace, so it cannot inherit an old worktree, and deleting the old row cannot delete the new task's file.
+- Every new conversation gets a unique pi session id, so a task number used again never reopens an old conversation.
+- The main checkout is never adopted as a task's worktree, and finish always merges into the main checkout.
+- Deleting a task warns when Git keeps its branch, which a later task with that number would otherwise adopt.
+- A "new" row's task file cannot be deleted while that task is being started or once it has a worktree.
+- Agent status snapshots with an infinite or fractional sequence, or a null outcome, are rejected or ignored instead of freezing or skewing tracking.
+- Saved workspaces with optional fields of the wrong type are reported instead of failing later; restored titles stay on one line.
+- The repository-wide diff picker works from the repository's top, also when the root is a subfolder.
+- The diff preview skips files over 5 MB instead of loading them whole.
+- Panel keys `v` and `f` on a task whose worktree is missing report it instead of raising an error.
+- `build.lua` gives up on a stalled `npm ci` after 10 minutes.
+- Sync keeps saved local edits of tasks imported before 0.2.0, using their import snapshot as the baseline, instead of overwriting them.
+- A second restart confirmed while the agent stops no longer resets the conversation the first one started; a second `c` no longer asks again before the agent reports.
+- Once quitting is confirmed no agent starts, and agents started while its dialog was open are stopped too.
+- Exporting reports the new issue's URL even when the local task disappeared meanwhile.
+- Sync reports each issue it could not sync and why, instead of stopping at the first error.
+
 ## [0.2.0] - 2026-12-03
 
 GitHub issue sync, duplicate-import prevention, UI/UX polish, and code cleanup ([#60](https://github.com/jacobandresen/taskbay.nvim/issues/60)).
@@ -148,6 +186,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.2.1]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.11...v0.2.0
 [0.1.11]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.9...v0.1.10

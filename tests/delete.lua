@@ -34,6 +34,27 @@ T.case("a prepared worktree with its state", function()
   assert(not registered(worktree_path))
 end)
 
+T.case("a branch Git refuses to delete is reported", function()
+  local workspace = T.await(function() return core.prepare(repo, tasks.create(repo, "Kept branch"), "HEAD", true) end)
+  local lock = repo.common .. "/refs/heads/" .. workspace.branch .. ".lock"
+  vim.fn.writefile({}, lock)
+  T.await(function() return core.delete(workspace) end)
+  vim.uv.fs_unlink(lock)
+  assert(table.concat(T.messages, "\n"):find("Kept branch " .. workspace.branch, 1, true), table.concat(T.messages, "\n"))
+  T.git(root, "branch", "-D", workspace.branch)
+end)
+
+T.case("a task being started is not deleted as a pending one", function()
+  local pending = tasks.create(repo, "Starting now")
+  local workspace
+  core.task(function() workspace = core.prepare(repo, pending, "HEAD", true) end)
+  T.fails(function() T.await(function() core.delete_pending(pending) end) end, "is being started")
+  assert(vim.wait(10000, function() return workspace ~= nil end, 10), "The start must finish")
+  T.fails(function() T.await(function() core.delete_pending(pending) end) end, "has a worktree now")
+  assert(vim.uv.fs_stat(tasks.file(pending)), "The started task keeps its file")
+  T.await(function() return core.delete(workspace) end)
+end)
+
 -- A workspace whose worktree and task file were already removed externally
 -- (stale dashboard row) must still delete cleanly.
 T.case("a stale workspace", function()
