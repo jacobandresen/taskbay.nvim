@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import termios
 import time
 import tty
 
@@ -51,8 +52,14 @@ def record(event, **fields):
 
 signal.signal(signal.SIGTERM, lambda *_: (record("stopped"), sys.exit(0)))
 signal.signal(signal.SIGHUP, lambda *_: (record("stopped"), sys.exit(0)))
+raw = os.isatty(0)
+if raw:
+    # Enter raw mode before publishing any status (and with TCSANOW, not TCSAFLUSH), like pi's TUI:
+    # pastes and keys arriving as soon as the agent reports idle are neither echoed nor flushed away.
+    tty.setraw(0, termios.TCSANOW)
+eol = "\r\n" if raw else "\n"
 record("started", title=title, prompt=prompt, args=args)
-print(f"scripted pi: {'resumed ' + session if resumed else title}", flush=True)
+print(f"scripted pi: {'resumed ' + session if resumed else title}", end=eol, flush=True)
 publish("idle")
 if prompt:
     publish("working")
@@ -61,10 +68,8 @@ if prompt:
     if "[no changes]" not in prompt:
         Path("AGENT_RESULT.md").write_text(f"Implemented by scripted pi\n\n{title}\n")
     record("finished", title=title)
-    print("scripted pi: task implemented, waiting for review", flush=True)
+    print("scripted pi: task implemented, waiting for review", end=eol, flush=True)
     publish("idle", "success")
-if os.isatty(0):
-    tty.setraw(0)  # like pi's TUI: receive pastes without waiting for a newline
 while True:
     data = os.read(0, 4096)
     if not data:

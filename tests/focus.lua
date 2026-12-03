@@ -22,7 +22,8 @@ H.run("taskbay focus: window keys, mouse, Space a p and F6 move focus into the a
   wait_for("The panel must list the task", "return e2e.dashboard_row(1) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(1), 0 })")
   keys("p")
-  wait_for("The agent must start and settle", "local job = e2e.job(1) return job ~= nil and job.activity == 'idle'", 15000)
+  wait_for("The agent must start and settle",
+    "local job = e2e.job(1) return job ~= nil and job.activity == 'idle' and job.outcome == 'success'", 15000)
 
   step("a started agent takes input; the task tab says how to leave it")
   wait_for("A new agent has focus in Terminal mode", in_agent)
@@ -30,8 +31,7 @@ H.run("taskbay focus: window keys, mouse, Space a p and F6 move focus into the a
     local code = vim.fn.win_findbuf(vim.fn.bufnr("#"))[1] or vim.api.nvim_tabpage_list_wins(0)[1]
     return table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(code), 0, -1, false), "\n")
   ]]):find("F6 hides, Ctrl-\\ Ctrl-n leaves its input", 1, true), "The task tab names the keys out of the agent")
-  -- Enter: a stand-in agent that has not switched its terminal to raw mode yet only reads whole lines.
-  keys("hello<CR>")
+  keys("hello")
   wait_for("Typed text must reach the agent", [[
     local file = vim.fn.glob(... .. "/**/paste.txt", false, true)[1]
     return file ~= nil and table.concat(vim.fn.readfile(file)):find("hello", 1, true) ~= nil
