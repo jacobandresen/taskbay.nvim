@@ -25,6 +25,14 @@ T.case("returning to a stopped task preserves code focus and hidden terminals", 
   return_to_task()
   assert(vim.api.nvim_get_current_win() == terminal, "A live agent still receives focus on TabEnter")
   vim.cmd.stopinsert()
+  vim.api.nvim_win_close(terminal, false)
+  vim.api.nvim_set_current_tabpage(other)
+  core.open(workspace)
+  assert(vim.api.nvim_get_current_win() == code and #vim.api.nvim_tabpage_list_wins(tab) == 1,
+    "core.open keeps code focus and a hidden live terminal closed")
+  core.show(workspace)
+  terminal = vim.api.nvim_get_current_win()
+  vim.cmd.stopinsert()
   vim.fn.jobstop(job.channel)
   assert(vim.wait(5000, function() return job.exited end, 10), "The terminal job must exit")
 

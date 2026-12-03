@@ -20,6 +20,7 @@ function core.settings() return { pi = {} } end
 function core.root() return root end
 function core.key() return "Space a p" end
 function core.agent() return require("taskbay.agents.pi") end
+function core.notify(message) notes[#notes + 1] = message end
 package.loaded["taskbay.core"] = core
 local agents = require("taskbay.terminal")
 
@@ -64,7 +65,9 @@ _G.Snacks = { terminal = {
   get = function(_, options) assert(options.create == false); return term.attached and term or nil end,
 } }
 agents.toggle()
-assert(toggled.cmd[1] == "pi" and toggled.options.cwd == root, "Plain pi toggles a Snacks terminal in the root")
+assert(toggled.cmd[1] == "pi" and toggled.options.cwd == root
+  and toggled.options.win.wo.winbar:find("Pi (standalone)", 1, true),
+  "Plain pi toggles a Snacks terminal in the root with a standalone winbar")
 vim.env.PATH = path
 
 -- toggle inside a task tab.
@@ -105,6 +108,11 @@ expect("Start the agent with Space a p", function() agents.send(false) end)
 reset(workspace, { channel = 7 })
 source(nil, { "x" })
 expect("Save the buffer first", function() agents.send(false) end)
+local nofile = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_name(nofile, "task://fields/nonfile")
+vim.api.nvim_win_set_buf(0, nofile)
+expect("Save the buffer first", function() agents.send(false) end)
+source(nil, { "x" })
 vim.api.nvim_buf_set_name(0, vim.fn.tempname())
 expect("outside the current task's worktree", function() agents.send(false) end)
 source("big.txt", { ("x"):rep(100001) })
@@ -140,6 +148,8 @@ source("other.txt", { "x" })
 agents.send(false)
 vim.cmd("stopinsert")
 assert(sent[1].channel == vim.bo[term_buf].channel and shown == 1, "Without a task, context goes to the pi terminal")
+vim.api.nvim_buf_set_name(0, vim.fn.tempname())
+expect("outside the agent's directory", function() agents.send(false) end)
 core.live_count, term.attached = 1, false
 assert(agents.available(), "A live managed agent accepts context")
 
@@ -151,5 +161,6 @@ expect("active model", agents.review)
 core.jobs.w.model = "ollama/m"
 agents.review()
 assert(sent[1].channel == 7 and sent[1].text:find("model: ollama/m and", 1, true) and calls[1] == "show")
+assert(notes[#notes]:find("Review request pasted", 1, true))
 
 T.done("taskbay terminal: toggle, send and review paths covered")

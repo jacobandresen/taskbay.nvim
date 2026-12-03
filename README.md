@@ -42,7 +42,8 @@ lazy.nvim runs `build.lua`; with other managers, run `:TaskbaySetup` once.
 
 Up to `max_agents` agents (3) run at once. Extra tasks are prepared; press `p`
 in the panel when a slot is free.
-`Space a G` turns on GitHub: import issues as tasks, publish tasks as issues.
+`Space a G` turns on GitHub: import or sync all issues (`I` / `S`) as local
+tasks without duplicates, and publish tasks as issues (`e`).
 Everything else is in `:help taskbay`.
 
 ## ⚙️ Options

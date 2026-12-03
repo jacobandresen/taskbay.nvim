@@ -190,6 +190,10 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(not core.accept_status(a, job, snapshot), "Reject stale process events")
   core.open(b)
   assert(core.jobs[a.id].activity == "working" and core.current() == b, "Late updates must not retarget current tab")
+  -- Background waiting alerts the user once when another tab is active.
+  assert(core.accept_status(a, job, vim.tbl_extend("force", snapshot, { run = job.run, sequence = 12, activity = "waiting" })))
+  assert(messages[#messages]:find("is waiting for your input", 1, true), "Background waiting notifies the user")
+  assert(core.accept_status(a, job, vim.tbl_extend("force", snapshot, { run = job.run, sequence = 13, activity = "working" })))
   vim.api.nvim_set_current_tabpage(tab_b)
   vim.api.nvim_set_current_tabpage(tab_a)
   assert(vim.api.nvim_get_current_buf() == core.jobs[a.id].buf,
@@ -390,6 +394,12 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
     core.files = function() return {} end
     require("taskbay.review").review(a)
     assert(vim.wait(3000, function() return messages[#messages]:find("No working changes", 1, true) end, 10))
+    core.files = function(_, s)
+      return s == "issue" and { { file = "committed.txt", cwd = a.path, text = "M [issue] committed.txt" } } or {}
+    end
+    require("taskbay.review").review(a)
+    p = next_picker("issue changes (1)")
+    p:close()
     core.files = files
   end
   ui.dashboard()
@@ -423,7 +433,8 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   end)
   assert(ok_finish, err_finish)
   assert(core.jobs[lws.id] and core.jobs[lws.id].exited, "Finishing must stop the running pi")
-  assert(lws.finished and core.status(lws) == "finished", "Finishing must mark the task finished")
+  assert(lws.finished and core.status(lws) == "finished" and lws.files == 0,
+    "Finishing must mark the task finished and clear changed-file count")
   assert(uv.fs_stat(lrepo.root .. "/finished-work.txt"), "Finish must merge the branch into the main checkout")
 
   -- Finishing again repeats the merge; nothing is lost, the state stays finished.
@@ -444,6 +455,12 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   end, 10), "A restart relaunches pi")
   assert(vim.tbl_contains(core.jobs[lws.id].argv, "Implement the attached task."),
     "A restart replays the task text in a fresh conversation")
+  assert(vim.wo.winbar:find(tasks.label(lws), 1, true),
+    "Restarting in place keeps the agent terminal winbar: " .. tostring(vim.wo.winbar))
+  local corrupt_session = temp .. "/corrupt-session.jsonl"
+  write(corrupt_session, { "{not json" })
+  assert(not require("taskbay.agents.pi").session_matches(corrupt_session, lws),
+    "Corrupt session files return false instead of raising JSON errors")
   await(function() core.delete(lws) end)
   assert(vim.wait(8000, function()
     return not core.jobs[lws.id] and not core.workspaces[lws.id]
@@ -458,8 +475,19 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   await(function() core.start(lws2) end)
   assert(vim.wait(5000, function() return core.jobs[lws2.id] and core.jobs[lws2.id].sequence ~= nil end, 10),
     "Stub pi did not report ready before delete")
+  local job2 = core.jobs[lws2.id]
+  local saves, real_save = 0, core.save
+  core.save = function(...) saves = saves + 1; return real_save(...) end
+  assert(core.accept_status(lws2, job2, {
+    version = 1, run = job2.run, sequence = job2.sequence + 1, activity = "working",
+    cwd = lws2.path, session = lws2.session, session_file = lws2.session_file,
+  }))
+  core.save = real_save
+  assert(saves == 0, "Unchanged session metadata must not rewrite workspace.json on every status event")
+  local term_buf2 = job2.buf
   await(function() core.delete(lws2) end)
-  assert(not core.jobs[lws2.id], "Deleting must remove the job entry")
+  assert(not core.jobs[lws2.id] and not vim.api.nvim_buf_is_valid(term_buf2),
+    "Deleting must remove the job entry and wipe its terminal buffer")
   assert(not uv.fs_stat(lws2.path), "Deleting must remove the worktree")
   assert(vim.fn.glob(lrepo.root .. "/.tasks/" .. delete_task.number .. "-*") == ""
     and vim.fn.glob(lrepo.root .. "/.tasks/" .. delete_task.number .. ".json") == "",
@@ -507,12 +535,19 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
 
   -- Status/tabline rendering must survive live and absent workspaces alike.
   core.open(b)
+  assert(vim.api.nvim_buf_get_lines(0, 0, 4, false)[3] ~= "", "Omit the URL gap when a task has no URL")
   local sl = ui.statusline()
-  assert(sl:find("Pi ", 1, true) and sl:find(tasks.label(b), 1, true),
-    "The statusline shows the task label and status: " .. vim.inspect(sl))
+  assert(sl:find("Pi ", 1, true) and sl:find(tasks.label(b), 1, true) and not sl:find("pending", 1, true),
+    "Stopped/prepared statusline omits pending model: " .. vim.inspect(sl))
+  core.jobs[b.id] = { activity = "starting" }
+  assert(ui.statusline():find("| pending", 1, true), "Live statusline shows pending before model arrives")
+  core.jobs[b.id].model = "ollama/mellum"
+  assert(ui.statusline():find("| ollama/mellum", 1, true), "Live statusline shows active model")
+  core.jobs[b.id] = nil
   core.open(ghost)
   local ghost_sl = ui.statusline()
-  assert(ghost_sl:find("prepared", 1, true), "A prepared workspace renders its status: " .. vim.inspect(ghost_sl))
+  assert(ghost_sl:find("prepared", 1, true) and not ghost_sl:find("pending", 1, true),
+    "A prepared workspace renders its status without pending: " .. vim.inspect(ghost_sl))
   assert(ui.tabline():find("Tab 1", 1, true), "Tabs that are not task tabs render as plain tabs")
   vim.cmd("tabclose")
   core.workspaces[ghost.id] = nil
@@ -541,6 +576,19 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   ui.install()
   vim.fn.executable = exec
   assert(tostring(messages[#messages]):find("npm is required", 1, true), "install explains a missing npm")
+
+  local prev_pi = vim.g.taskbay.pi
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay, { pi = { cmd = "false" } })
+  local crash_task = tasks.create(lrepo, "Crash notice")
+  local crash_ws = await(function() return core.prepare(lrepo, crash_task, "main", true) end)
+  await(function() core.start(crash_ws) end)
+  assert(vim.wait(4000, function()
+    local cjob = core.jobs[crash_ws.id]
+    return cjob and cjob.exited and cjob.activity == "error"
+  end, 10), "Unexpected non-zero exit must mark error")
+  assert(messages[#messages]:find("exited with code 1", 1, true), "Unexpected exit notifies the user")
+  await(function() core.delete(crash_ws) end)
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay, { pi = prev_pi })
 
   -- Core error paths.
   local function last(pattern)
@@ -654,7 +702,13 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   vim.bo.modified = false
   core.choose = choose
 
-  -- Refresh reports Git failures once and clears the file count.
+  -- Refresh reports Git failures once, skips no-op changed() broadcasts, and clears the file count on failure.
+  await(function() core.refresh(a) end)
+  local changed_calls, orig_changed = 0, core.changed
+  core.changed = function() changed_calls = changed_calls + 1; orig_changed() end
+  await(function() core.refresh(a) end)
+  core.changed = orig_changed
+  assert(changed_calls == 0, "Unchanged refresh must not broadcast redundant TaskbayChanged")
   vim.fn.mkdir(temp .. "/not-git", "p")
   local broken = vim.tbl_extend("force", a, { id = "broken", path = temp .. "/not-git" })
   await(function() core.refresh(broken) end)

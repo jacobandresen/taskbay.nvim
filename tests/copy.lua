@@ -6,17 +6,28 @@ local ui = require("taskbay.ui")
 local temp = T.temp
 _G.LazyVim = { root = setmetatable({}, { __call = function() return temp .. "/repo" end }) }
 local messages, gh_calls, creations = T.messages, {}, {}
-local choice = "Cancel"
+local choice, last_prompt = "Cancel", nil
 local on_confirm, fail_create, create_url
-core.choose = function()
+core.choose = function(_, prompt)
+  last_prompt = prompt
   if on_confirm then on_confirm() end
   return choice
 end
-local remote = { title = 'Remote "task"', body = "## Description\n\n- [ ] First step\n- [x] Existing progress",
+local remote = { number = 42, title = 'Remote "task"', body = "## Description\n\n- [ ] First step\n- [x] Existing progress",
   url = "https://github.com/test/repo/issues/42", labels = { { name = "bug" }, { name = "cli" } },
   assignees = { { login = "jacob" } },
   state = "open", milestone = { title = "v1" },
   comments = { { author = { login = "jacob" }, body = "Original comment" } } }
+local gh_issues = {
+  [42] = remote,
+  [43] = { number = 43, title = "Second issue", body = "Second body", url = "https://github.com/test/repo/issues/43",
+    labels = { { name = "docs" } }, assignees = {}, state = "OPEN", comments = {} },
+  [44] = { number = 44, title = "Third issue", body = "Third body", url = "https://github.com/test/repo/issues/44",
+    labels = {}, assignees = {}, state = "OPEN", comments = {} },
+  [45] = { number = 45, title = "Closed issue", body = "Already done", url = "https://github.com/test/repo/issues/45",
+    labels = { { name = "done" } }, assignees = {}, state = "CLOSED", comments = {} },
+}
+local list_override
 local original_run = core.run
 core.run = function(argv, cwd, optional, stdin)
   if argv[1] ~= "gh" then return original_run(argv, cwd, optional, stdin) end
@@ -27,12 +38,31 @@ core.run = function(argv, cwd, optional, stdin)
       nameWithOwner = "test/repo", url = "https://github.com/test/repo", defaultBranchRef = { name = "main" },
     }) }
   end
-  if argv[3] == "view" then return { code = 0, stdout = vim.json.encode(remote) } end
+  if argv[3] == "list" then
+    if list_override then return { code = 0, stdout = vim.json.encode(list_override) } end
+    local state = "open"
+    for i, arg in ipairs(argv) do if arg == "--state" then state = argv[i + 1] end end
+    local found = {}
+    for _, issue in pairs(gh_issues) do
+      if state == "all" or issue.state:lower() == state then found[#found + 1] = issue end
+    end
+    return { code = 0, stdout = vim.json.encode(found) }
+  end
+  if argv[3] == "view" then
+    return { code = 0, stdout = vim.json.encode(gh_issues[tonumber(argv[4])] or remote) }
+  end
   assert(argv[3] == "create" and argv[4] == "--repo" and argv[5] == "github.com/test/repo")
   assert(argv[6] == "--title" and argv[8] == "--body-file" and argv[9] == "-")
   if fail_create then error("GitHub creation failed") end
   creations[#creations + 1] = { title = argv[7], body = stdin }
-  return { code = 0, stdout = create_url or ("https://github.com/test/repo/issues/" .. (98 + #creations) .. "\n") }
+  local number = 98 + #creations
+  if not create_url then
+    gh_issues[number] = {
+      number = number, title = argv[7], body = stdin, state = "OPEN", labels = {}, assignees = {}, comments = {},
+      url = "https://github.com/test/repo/issues/" .. number,
+    }
+  end
+  return { code = 0, stdout = create_url or ("https://github.com/test/repo/issues/" .. number .. "\n") }
 end
 local await = T.await
 local function action(fn)
@@ -49,11 +79,15 @@ T.case("disabled integration, confirmed import/export, preserved Markdown and or
   -- Disabled integration: import refuses early with an actionable message (no coroutine).
   require("taskbay.remote").import_task("42")
   assert(#gh_calls == 0 and messages[#messages]:find("disabled", 1, true))
-  enabled(true)
-  action(function() return require("taskbay.remote").import_task("42") end)
+  require("taskbay.remote").import_picker()
+  assert(#gh_calls == 0 and messages[#messages]:find("disabled", 1, true))
+  -- :TaskbayImport! enables the integration on demand and runs the import.
+  ui.setup()
+  vim.cmd("TaskbayImport! 42")
+  assert(vim.wait(5000, function() return last_prompt ~= nil end, 10) and core.settings().remote_enabled)
   assert(#tasks.list(repo) == 0 and #creations == 0, "Cancelling import must not create a task")
   choice = "Import as local task"
-  action(function() return require("taskbay.remote").import_task("42") end)
+  action(function() return require("taskbay.remote").import_task("https://github.com/test/repo/issues/42") end)
   local imported = vim.b.taskbay_task.target
   assert(imported.source == "local" and imported.number == 1)
   local copied = tasks.get(imported)
@@ -117,20 +151,105 @@ T.case("disabled integration, confirmed import/export, preserved Markdown and or
     source = "github", host = "github.com", repo = "test/repo", number = 42, path = repo.root,
   }
   choice = "Import as local task"
+  last_prompt = nil
+  action(function() return require("taskbay.remote").import_task() end)
+  assert(last_prompt == nil and #tasks.list(repo) == 1
+    and messages[#messages]:find("#42 is already imported as local #1", 1, true),
+    "Re-importing an already-imported issue must be refused: " .. tostring(messages[#messages]))
+  assert(vim.b.taskbay_task and vim.b.taskbay_task.target.number == 1,
+    "Refused duplicate import opens the existing local task")
+  core.workspaces["active-github"].number = 43
   action(function() return require("taskbay.remote").import_task() end)
   assert(vim.b.taskbay_task.target.number == 2 and #tasks.list(repo) == 2,
     "Import without an argument uses the active GitHub issue")
-  -- Selected picker rows import the same way; without an issue at hand, import opens the picker.
+  action(function() return require("taskbay.remote").import_task("https://github.com/other/repo/issues/42") end)
+  assert(messages[#messages]:find("belongs to github.com/other/repo", 1, true), tostring(messages[#messages]))
+  action(function() return require("taskbay.remote").import_task("https://github.com/test/repo/issues/42abc") end)
+  assert(messages[#messages]:find("positive issue number or GitHub issue URL", 1, true))
+  choice = "Cancel"
+  last_prompt = nil
+  action(function() return require("taskbay.remote").import_task("https://github.com/test/repo/issues/44#issuecomment-1") end)
+  assert(last_prompt and last_prompt:find("#44 in test/repo", 1, true), "Issue URLs with fragments are accepted")
+  action(function() return require("taskbay.remote").import_task("not-an-issue") end)
+  assert(messages[#messages]:find("positive issue number or GitHub issue URL", 1, true))
+  choice = "Import as local task"
+  local gh_repo = { source = "github", host = "github.com", repo = "test/repo", root = repo.root }
+  -- Mixed picker selection skips already-imported issues and deduplicates within the selection.
   action(function()
-    return require("taskbay.remote").import_issues({ source = "github", host = "github.com", repo = "test/repo", root = repo.root }, { { number = 42 } })
+    return require("taskbay.remote").import_issues(gh_repo, { { number = 42 }, { number = 44 }, { number = 44 } })
   end)
-  assert(#tasks.list(repo) == 3, "Picker selections are imported as local tasks")
+  assert(last_prompt and last_prompt:find("Skipping already imported: #42 (local #1)", 1, true), tostring(last_prompt))
+  assert(#tasks.list(repo) == 3, "Only fresh unique picker selections are imported")
+  -- Multi-select where every issue is already imported refuses without prompting.
+  last_prompt = nil
+  action(function()
+    return require("taskbay.remote").import_issues(gh_repo, { { number = 42 }, { number = 43 } })
+  end)
+  assert(last_prompt == nil and #tasks.list(repo) == 3
+    and messages[#messages]:find("All 2 selected issues are already imported", 1, true), tostring(messages[#messages]))
   vim.t.taskbay_workspace, core.workspaces["active-github"] = nil, nil
   local picker, opened = require("taskbay.remote").import_picker, false
   require("taskbay.remote").import_picker = function() opened = true end
   require("taskbay.remote").import_task()
   require("taskbay.remote").import_picker = picker
   assert(opened, "Import without a number or active issue opens the picker")
+
+  -- Exporting a brand-new local task links its origin so later sync does not duplicate it.
+  local standalone = tasks.create(repo, "Fresh local task", "Written locally.")
+  choice = "Create GitHub issue"
+  action(function() return require("taskbay.remote").export_task(standalone) end)
+  assert(tasks.get_meta(standalone).origin == "github.com/test/repo#" .. (98 + #creations),
+    "Exporting an unlinked local task records its remote origin: " .. tostring(tasks.get_meta(standalone).origin))
+
+  -- Sync: disabled refuses, :TaskbaySync! enables on demand, syncs all states without duplicates.
+  enabled(false)
+  require("taskbay.remote").sync_issues()
+  assert(messages[#messages]:find("disabled", 1, true))
+  choice = "Cancel"
+  vim.cmd("TaskbaySync!")
+  assert(vim.wait(5000, function() return core.settings().remote_enabled and last_prompt:find("Sync ", 1, true) end, 10))
+  assert(#tasks.list(repo) == 4, "Cancelling sync makes no changes")
+  -- Empty remote list reports cleanly; invalid state fails loudly.
+  list_override = {}
+  action(function() return require("taskbay.remote").sync_issues() end)
+  assert(messages[#messages]:find("No GitHub issues in test/repo", 1, true), tostring(messages[#messages]))
+  list_override = nil
+  action(function() return require("taskbay.remote").sync_issues(nil, { state = "bogus" }) end)
+  assert(messages[#messages]:find("Sync state must be all, open or closed", 1, true))
+  -- Sync all issues: imports closed #45 and #99/#100, keeps #42/#43/#44/#101 deduplicated.
+  choice = "Sync issues"
+  action(function() return require("taskbay.remote").sync_issues() end)
+  assert(messages[#messages]:find("Synced GitHub issues: 3 imported", 1, true), tostring(messages[#messages]))
+  assert(#tasks.list(repo) == 7, "All 7 GitHub issues map 1-to-1 to 7 local tasks, got " .. #tasks.list(repo))
+  -- Running sync again with no remote changes reports everything already in sync.
+  action(function() return require("taskbay.remote").sync_issues() end)
+  assert(messages[#messages]:find("already in sync", 1, true), tostring(messages[#messages]))
+  assert(#tasks.list(repo) == 7, "Repeated sync must never duplicate tasks")
+  -- Fast-forward update on unmodified #43 (with open clean buffer and workspace) vs conflict on locally-edited #42.
+  local task2 = tasks.list(repo)[2]
+  require("taskbay.editor").open(task2)
+  assert(vim.wait(3000, function() return vim.b.taskbay_task and vim.b.taskbay_task.target.number == 2 end, 10))
+  local buf2 = vim.api.nvim_get_current_buf()
+  core.workspaces["sync-ws"] = {
+    id = "sync-ws", source = "local", task_root = repo.root, task_file = task2.task_file,
+    repo = repo.repo, host = "local", number = 2, title = task2.title,
+    path = repo.root, common = repo.common, branch = "task/2", base_ref = "main", base_sha = "0", session = "s",
+  }
+  gh_issues[43].title = "Second issue renamed"
+  gh_issues[43].body = "Updated body\n\n- [x] Done"
+  gh_issues[43].state = "CLOSED"
+  gh_issues[42].body = "Remote edit conflicting with local revision"
+  action(function() return require("taskbay.remote").sync_issues() end)
+  assert(messages[#messages]:find("0 imported, 2 updated", 1, true)
+    and messages[#messages]:find("1 kept local edits", 1, true), tostring(messages[#messages]))
+  assert(tasks.get(task2).title == "Second issue renamed"
+    and vim.api.nvim_buf_get_name(buf2):find("002%-second%-issue%-renamed%.md$") ~= nil
+    and core.workspaces["sync-ws"].title == "Second issue renamed"
+    and core.workspaces["sync-ws"].actions_done == 1,
+    "Fast-forward sync updates file, open buffer and workspace")
+  assert(tasks.get(imported).title == "Local revision" and tasks.get(imported).body == "Changed while confirming",
+    "Sync must preserve diverged local Markdown edits")
+  core.workspaces["sync-ws"] = nil
 end)
 
 T.done("taskbay copy: disabled integration, confirmed import/export, preserved Markdown and originals passed")

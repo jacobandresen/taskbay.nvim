@@ -113,12 +113,22 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
     lua([[
       local p = Snacks.picker.get()[1]
       local preview, files = p.preview.win.win, p.list.win.win
+      assert(p.opts.title:find("working changes (1)", 1, true), "Diff title leads with scope and count: " .. tostring(p.opts.title))
+      local preview_footer = vim.inspect(vim.api.nvim_win_get_config(preview).footer)
+      assert(preview_footer:find("C-g working/base", 1, true), "Diff preview shows keybinding hints: " .. preview_footer)
       assert(vim.api.nvim_win_get_position(preview)[2] + vim.api.nvim_win_get_width(preview)
         <= vim.api.nvim_win_get_position(files)[2], "Selector overlaps the diff")
       assert(vim.api.nvim_win_get_width(preview) > vim.api.nvim_win_get_width(files), "Preview must be wider")
+      p.opts.confirm(p, nil)
+      assert(not p.closed, "Confirming an empty diff filter keeps the picker open")
       p:close()
     ]])
   end
+  lua([[
+    local reset_called = false
+    require("taskbay.review").preview({ item = nil, preview = { reset = function() reset_called = true end } })
+    assert(reset_called, "Empty diff filter preview resets cleanly without error")
+  ]])
   lua([[
     local ui = require("taskbay.ui")
     ui.dashboard()
@@ -145,6 +155,16 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
     end
     core.run = function(argv, ...)
       if argv[1] == "gh" then
+        if argv[3] == "list" then _G.last_gh_list_argv = argv end
+        if argv[3] == "view" then
+          if _G.fail_gh_view then error("view failed") end
+          return { code = 0, stdout = vim.json.encode({
+            number = tonumber(argv[4]), title = "First issue", body = "Issue preview body",
+            state = "CLOSED", author = { login = "octo" }, labels = { { name = "bug" } },
+            assignees = { { login = "kate" } }, milestone = { title = "v1" },
+            comments = { { author = { login = "kate" }, body = "Note" } },
+          }) }
+        end
         return { code = 0, stdout = vim.json.encode({
           { number = 1, title = "First issue", labels = { { name = "bug" } }, state = "closed" },
           { number = 2, title = "Second issue" }, { number = 3, title = "Third issue" },
@@ -152,36 +172,76 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
       end
       return original_run(argv, ...)
     end
+    local tasks_store = require("taskbay.store")
+    local lrepo = { root = workspace.path, source = "local", host = "local", repo = "test/repo" }
+    _G.dup_task = tasks_store.create(lrepo, "Already imported")
+    tasks_store.set_meta(dup_task, { origin = "github.com/test/repo#1" })
     require("taskbay.remote").import_issues = function(repo, issues) _G.selected_issues = { repo = repo.repo, issues = issues } end
     ui.dashboard()
     _G.issue_dashboard_win = vim.api.nvim_get_current_win()
   ]])
   lua("vim.cmd.close(); require('taskbay.remote').import_picker()")
   assert(poll(3000, function() return lua("return Snacks.picker.get()[1] ~= nil") end))
+  assert(poll(3000, function()
+    return lua([[
+      local p = Snacks.picker.get()[1]
+      if not p or not p.preview.win:valid() then return false end
+      local text = table.concat(vim.api.nvim_buf_get_lines(p.preview.win.buf, 0, -1, false), "\n")
+      return text:find("Issue preview body", 1, true) ~= nil and text:find("author: @octo", 1, true) ~= nil
+    ]])
+  end), "Import picker previews issue body and metadata")
   lua([[
     local editor = require("taskbay.editor")
     local open = editor.open
     local viewed
     editor.open = function(target) viewed = target end
     local picker = Snacks.picker.get()[1]
+    -- Second preview on the same item uses the cached detail.
+    picker.opts.preview({ item = picker:current(), picker = picker, preview = picker.preview })
     local issue = picker:current()
     local first = vim.tbl_filter(function(item) return item.number == 1 end, picker:items())[1]
-    assert(first.text:find("[bug]", 1, true) and first.text:find("(closed)", 1, true), "Rows show labels and state")
+    assert(first.text:find("[bug]", 1, true) and first.text:find("(closed)", 1, true)
+      and first.text:find("(imported #1)", 1, true), "Rows show labels, state, and imported badge: " .. first.text)
     picker.opts.actions.view_issue(picker)
     assert(viewed and viewed.number == issue.number and viewed.repo == "test/repo")
     assert(viewed.path == workspace.path and viewed.host == "github.com")
     editor.open = open
+    _G.fail_gh_view = true
     require("taskbay.remote").import_picker()
   ]])
-  assert(poll(3000, function() return lua("return Snacks.picker.get()[1] ~= nil") end))
+  assert(poll(3000, function()
+    return lua([[
+      local p = Snacks.picker.get()[1]
+      if not p or not p.preview.win:valid() then return false end
+      return table.concat(vim.api.nvim_buf_get_lines(p.preview.win.buf, 0, -1, false), "\n"):find("Failed to load issue", 1, true) ~= nil
+    ]])
+  end), "Failed preview surfaces an inline message")
   lua([[
-    local fields = require("taskbay.fields")
-    local open, seen = fields.open, nil
-    fields.open = function(target) seen = target end
+    _G.fail_gh_view = nil
+    local p = Snacks.picker.get()[1]
+    p.opts.actions.toggle_mine(p)
+  ]])
+  assert(poll(3000, function()
+    return lua("local p = Snacks.picker.get()[1]; return p ~= nil and p.opts.title:find('(@me)', 1, true) ~= nil")
+  end), "Ctrl-a toggles @me assignee filter")
+  lua([[
+    assert(vim.tbl_contains(last_gh_list_argv, "--assignee") and vim.tbl_contains(last_gh_list_argv, "@me"))
+    local p = Snacks.picker.get()[1]
+    local footer = vim.inspect(vim.api.nvim_win_get_config(p.preview.win.win).footer)
+    assert(footer:find("C-a everyone", 1, true) and footer:find("C-t all", 1, true),
+      "Import footer reflects next toggle state: " .. footer)
+    p.opts.actions.toggle_state(p)
+  ]])
+  assert(poll(3000, function()
+    return lua("local p = Snacks.picker.get()[1]; return p ~= nil and p.opts.title:find('(@me, all)', 1, true) ~= nil")
+  end), "Ctrl-t toggles all/open state filter")
+  lua([[
+    assert(vim.tbl_contains(last_gh_list_argv, "--state") and vim.tbl_contains(last_gh_list_argv, "all"))
+    require("taskbay.store").delete(dup_task)
     local picker = Snacks.picker.get()[1]
-    picker.opts.actions.view_fields(picker)
-    fields.open = open
-    assert(seen and seen.repo == "test/repo", "Ctrl-f opens the issue's Fields tab")
+    local footer = vim.inspect(vim.api.nvim_win_get_config(picker.preview.win.win).footer)
+    assert(footer:find("C-t open", 1, true), "All-state footer offers C-t open: " .. footer)
+    picker:close()
     require("taskbay.remote").import_picker()
   ]])
   assert(poll(3000, function() return lua("return Snacks.picker.get()[1] ~= nil") end))
@@ -200,7 +260,6 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
   lua([[
     assert(selected_issues.repo == "test/repo" and #selected_issues.issues == 2)
     assert(selected_issues.issues[1].number ~= selected_issues.issues[2].number)
-    local core, ui = require("taskbay.core"), require("taskbay.ui")
     require("taskbay.remote").import_picker()
   ]])
   assert(poll(3000, function() return lua("return Snacks.picker.get()[1] ~= nil") end))
@@ -220,12 +279,53 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
     "Server search must keep its original repository across asynchronous input"
   )
   lua([[
+    local title = Snacks.picker.get()[1].opts.title
+    assert(title:find('(search: "needle")', 1, true), "Import title shows active search query: " .. tostring(title))
+  ]])
+  lua([[
     local core, ui = require("taskbay.core"), require("taskbay.ui")
     Snacks.picker.get()[1]:close()
     core.repository, core.run, require("taskbay.remote").import_issues = original_repository, original_run, original_import
     core.workspaces.second = vim.tbl_extend("force", workspace, { id = "second", number = 43, title = "Second issue" })
+    vim.t.taskbay_workspace = "second"
     ui.dashboard()
+    local initial_row = vim.api.nvim_win_get_cursor(0)[1]
+    assert(vim.api.nvim_buf_get_lines(0, initial_row - 1, initial_row, false)[1]:find("#43", 1, true),
+      "Opening the panel from a task tab pre-selects that task")
+    local function footer_text()
+      return vim.inspect(vim.api.nvim_win_get_config(0).footer)
+    end
+    assert(footer_text():find("p start", 1, true), "Prepared footer must say p start: " .. footer_text())
+    assert(footer_text():find("I import", 1, true), "Footer shows I import when remote is enabled: " .. footer_text())
+    -- Moving the cursor into the panel header clamps back to the first task row.
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
+    assert(vim.api.nvim_win_get_cursor(0)[1] == 4, "Cursor must clamp to the first task row")
+    core.workspaces.missing_ws = vim.tbl_extend("force", workspace,
+      { id = "missing_ws", number = 44, title = "Missing worktree", path = workspace.path .. "/no-such-dir" })
+    core.changed()
+    local function move_to(number)
+      for r = 4, vim.api.nvim_buf_line_count(0) do
+        if vim.api.nvim_buf_get_lines(0, r - 1, r, false)[1]:find("#" .. number, 1, true) then
+          vim.api.nvim_win_set_cursor(0, { r, 0 })
+          vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
+          return
+        end
+      end
+      error("Row not found: #" .. number)
+    end
+    move_to(44)
+    assert(footer_text():find("worktree missing", 1, true), "Missing footer: " .. footer_text())
+    core.workspaces.missing_ws = nil
+    local status = core.status
+    core.status = function(w) return w.id == "second" and "external" or status(w) end
+    core.changed()
+    move_to(43)
+    assert(footer_text():find("running elsewhere", 1, true), "External footer: " .. footer_text())
+    core.status = status
+    vim.t.taskbay_workspace = "test"
     vim.api.nvim_win_set_cursor(0, { 5, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
     core.workspaces.earlier = vim.tbl_extend("force", workspace, { id = "earlier", number = 1, title = "Inserted issue" })
     core.changed()
     local row = vim.api.nvim_win_get_cursor(0)[1]
@@ -236,8 +336,49 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
     core.changed()
     local header = vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]
     assert(header:find("1 of 3 agents running  ·  1 waiting for you  ·  3 tasks", 1, true), header)
+    assert(not footer_text():find("c continue", 1, true), "Busy agent must hide c continue")
+    core.jobs.second.activity = "idle"
+    core.changed()
+    assert(footer_text():find("c continue", 1, true), "Idle agent shows c continue")
+    core.workspaces.second.title = string.rep("Long task title ", 10)
+    core.workspaces.second.actions_done, core.workspaces.second.actions_total = 2, 5
+    core.changed()
+    local long_line = vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1]
+    assert(long_line:find("  2/5$", 1), "Checklist progress must not be clipped: " .. long_line)
+    assert(vim.fn.strdisplaywidth(long_line) <= vim.api.nvim_win_get_width(0),
+      "Row with progress must fit window width: " .. long_line)
     core.jobs.second = nil
     vim.cmd.close()
+    -- Pressing f on a workspace from outside its tab opens that workspace's tab first.
+    local lt = require("taskbay.store").create({ root = workspace.path, source = "local", host = "local", repo = "test/repo" }, "Local field routing")
+    core.workspaces.local_f = {
+      id = "local_f", source = "local", task_root = workspace.path, task_file = lt.task_file,
+      path = workspace.path, common = workspace.common, branch = "main", base_ref = "main",
+      repo = "test/repo", host = "local", number = lt.number, title = lt.title,
+    }
+    vim.cmd.tabnew()
+    -- Opening the panel from a standalone task buffer pre-selects that task's row.
+    require("taskbay.editor").open(lt)
+    assert(vim.wait(3000, function() return vim.b.taskbay_task ~= nil end, 10))
+    ui.dashboard()
+    local pre_row = vim.api.nvim_win_get_cursor(0)[1]
+    assert(vim.api.nvim_buf_get_lines(0, pre_row - 1, pre_row, false)[1]:find("Local field routing", 1, true),
+      "Panel pre-selects the edited local task buffer")
+    vim.fn.feedkeys("f", "xt")
+    assert(vim.wait(3000, function() return vim.api.nvim_buf_get_name(0):find("task://fields/", 1, true) ~= nil end, 10))
+    assert(core.current() == core.workspaces.local_f, "Pressing f on a workspace switches to its tab")
+    -- Opening the panel from Fields also pre-selects that task.
+    vim.t.taskbay_workspace = nil
+    ui.dashboard()
+    local fields_row = vim.api.nvim_win_get_cursor(0)[1]
+    assert(vim.api.nvim_buf_get_lines(0, fields_row - 1, fields_row, false)[1]:find("Local field routing", 1, true),
+      "Panel pre-selects the task when opened from its Fields buffer")
+    vim.cmd.close()
+    vim.t.taskbay_workspace = "local_f"
+    vim.cmd("tabclose")
+    vim.cmd("tabclose")
+    core.workspaces.local_f = nil
+    require("taskbay.store").delete(lt)
   ]])
   lua([[
     local core, ui = require("taskbay.core"), require("taskbay.ui")
@@ -265,7 +406,7 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
       return false
     ]])
   end), "The visible help shortcut must open actionable task help")
-  rpc("nvim_input", "q n")
+  rpc("nvim_input", "? n")
   assert(poll(3000, function() return lua("return vim.bo.buftype == 'acwrite'") end),
     "n must open an editable blank task from an empty workspace panel")
   lua([[

@@ -1,11 +1,11 @@
-*taskbay.txt*  A harbour for autonomous coding agents
+*taskbay.txt*  A harbour for coding agents in Neovim
 
 ==============================================================================
-CONTENTS                                                     *taskbay-contents*
+CONTENTS                                                    *taskbay-contents*
 
   1. Introduction ............................ |taskbay-intro|
-  2. The pirate code ......................... |taskbay-code|
-  3. A voyage ................................ |taskbay-voyage|
+  2. Agent guidelines ........................ |taskbay-guidelines|
+  3. Workflow ................................ |taskbay-workflow|
   4. Keys .................................... |taskbay-keys|
   5. Commands ................................ |taskbay-commands|
   6. Options ................................. |taskbay-options|
@@ -13,7 +13,7 @@ CONTENTS                                                     *taskbay-contents*
   8. Drivers ................................. |taskbay-drivers|
 
 ==============================================================================
-1. INTRODUCTION                                                 *taskbay-intro*
+1. INTRODUCTION                                                *taskbay-intro*
 
 taskbay runs coding agents side by side, each in its own Git worktree, branch
 and conversation. Write Markdown tasks, review diffs and choose what to merge.
@@ -28,24 +28,24 @@ driver runs pi; its extension needs npm once, see |:TaskbaySetup|). gh is
 optional, for the GitHub integration.
 
 ==============================================================================
-2. THE PIRATE CODE                                               *taskbay-code*
+2. AGENT GUIDELINES                                       *taskbay-guidelines*
 
-Every boat carries these articles in its orders (the prompt taskbay writes):
+Every agent carries these rules in the prompt taskbay writes:
 
   1. Create and change files only inside your worktree.
   2. Implement only this task; follow the repository's instructions.
   3. Work through the "- [ ]" checklist and tick items off; for a local task
-     that checklist is the only part of the task file a boat may touch.
+     that checklist is the only part of the task file the agent may touch.
   4. Run the relevant tests with a timeout and report actual results.
   5. Never commit, merge, push, close issues, install dependencies or remove
      worktrees without asking.
 
-Committing, merging, deleting and publishing are the captain's actions, each
-confirmed. The code lives in the prompt and worktrees are no sandbox: agents
-run with your user's permissions.
+Committing, merging, deleting and publishing are explicit human actions, each
+confirmed. Guidelines live in the prompt and worktrees are not sandboxes:
+agents run with your user's permissions.
 
 ==============================================================================
-3. A VOYAGE                                                    *taskbay-voyage*
+3. WORKFLOW                                                 *taskbay-workflow*
 
 1. Space a n opens a blank task. Write "# Title", a blank line and the body,
    then |:write|. Tasks are plain files: .tasks/NNN-slug.md, with an optional
@@ -65,7 +65,7 @@ At most "max_agents" agents run at once; further tasks are prepared.
 Press p in the panel when a slot is free.
 
 ==============================================================================
-4. KEYS                                                          *taskbay-keys*
+4. KEYS                                                         *taskbay-keys*
 
 Global keys (see "keys" in |taskbay-options|; hints follow your mappings):
 
@@ -85,17 +85,24 @@ In the panel (? shows the same list):
   c               ask an idle agent to continue
   R               restart in a new conversation
   m               finish: commit, merge into your checkout, mark finished
-  d / D           working diff / changes since the recorded base
+  d               diff (falls back to recorded base when worktree is clean)
   v / f           task text / fields
   X               delete the task, its worktree, branch and session
   n r [ ] q       new task / refresh / pages / close
-  e / I           export as an issue / import issues (integration on)
+  e / I / S       export / import / sync all issues (integration on)
 
 In a task buffer: |:write| saves, Tab flips to its fields, Space a e asks the
 task's agent to revise the text, Space a P publishes a tracker draft.
 
+In the diff picker: Enter opens the file, Ctrl-g switches working/base scope,
+Ctrl-r refreshes.
+
+In the import picker: Enter imports selected issues (Tab selects multiple),
+Ctrl-o opens a draft, Ctrl-s searches, Ctrl-a filters assigned to you,
+Ctrl-t toggles all/open issues, Ctrl-l loads more.
+
 ==============================================================================
-5. COMMANDS                                                  *taskbay-commands*
+5. COMMANDS                                                 *taskbay-commands*
 
 :Taskbay                                                            *:Taskbay*
     Open the task panel.
@@ -103,8 +110,15 @@ task's agent to revise the text, Space a P publishes a tracker draft.
 :TaskbayNew [title]                                              *:TaskbayNew*
     Write a new task; with a title, create it at once.
 
-:TaskbayImport [number]                                       *:TaskbayImport*
-    Import an issue as a local task; without a number, pick one.
+:TaskbayImport[!] [number|url]                                *:TaskbayImport*
+    Import an issue (by number or URL) as a local task without duplicating an
+    already-imported issue; without an argument, pick one. With !, enable the
+    issue tracker integration first if off.
+
+:TaskbaySync[!] [all|open|closed]                               *:TaskbaySync*
+    Sync remote issues (all states by default) into local tasks: imports new
+    issues, updates unmodified existing ones and preserves local edits. With
+    !, enable the issue tracker integration first if off.
 
 :TaskbayExport                                                *:TaskbayExport*
     Publish the current task as a new issue.
@@ -123,7 +137,7 @@ task's agent to revise the text, Space a P publishes a tracker draft.
     Stop all agents and quit, after confirmation.
 
 ==============================================================================
-6. OPTIONS                                                    *taskbay-options*
+6. OPTIONS                                                   *taskbay-options*
 
 >lua
   require("taskbay").setup({
@@ -132,8 +146,9 @@ task's agent to revise the text, Space a P publishes a tracker draft.
     remote = "github",       -- taskbay/remotes/<remote>.lua
     remote_enabled = false,  -- tracker integration off until enabled
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
-    keys = {},               -- any subset of: panel, new, agent, toggle, task,
-                             -- send, review, quit, remote, revise, publish
+    keys = {},               -- any subset of: panel, new, agent, toggle,
+                             -- task, send, review, quit, remote, revise,
+                             -- publish
     pi = { cmd = "pi", args = {}, provider = nil, model = nil },
   })
 <
@@ -144,7 +159,7 @@ Options are stored in |g:taskbay|; later changes take effect at once, except
 The current options table.
 
 ==============================================================================
-7. LUA API                                                        *taskbay-api*
+7. LUA API                                                       *taskbay-api*
 
 require("taskbay").statusline()                         *taskbay.statusline()*
     The task tab's agent, task and status, for a statusline.
@@ -153,7 +168,7 @@ require("taskbay").review()                                 *taskbay.review()*
     The changed-files picker of the current task.
 
 ==============================================================================
-8. DRIVERS                                                    *taskbay-drivers*
+8. DRIVERS                                                   *taskbay-drivers*
 
 The agent and the issue tracker are driver modules: taskbay.agents.<name>
 (pi ships) and taskbay.remotes.<name> (GitHub ships). The header comments of

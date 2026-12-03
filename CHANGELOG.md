@@ -4,6 +4,29 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
+GitHub issue sync, duplicate-import prevention, UI/UX polish, and code cleanup ([#60](https://github.com/jacobandresen/taskbay.nvim/issues/60)).
+
+### Added
+
+- Sync all GitHub issues (open, closed, or all) into `.tasks/` in a single call with `:TaskbaySync[!] [all|open|closed]` or `S` in the workspace panel: imports missing issues and fast-forwards unmodified linked local tasks while preserving local edits on diverged tasks.
+- Prevent importing the same GitHub issue into a second local task: single re-imports open the existing local task with a warning, batch imports skip duplicates, and exporting an unlinked local task links it to the created issue.
+
+### Changed
+
+- Polish the workspace panel: dynamic window height, clamped cursor selection, dimmed finished rows and zero file counts, read-only edit key guards, pre-selected current task, no-flicker redraws, and a concise 72-column help popup.
+- Polish task editing and prompts: live checklist progress and title sync on write, Fields opens on the first editable line and omits empty read-only sections, wrapped choice previews capped to terminal height, and welcome scratch buffer reuse.
+- Reduce disk and Git overhead: direct `.tasks/*.json` sidecar scans, 120 ms debounced import previews, cached issue detail reuse on import, fewer `fs_realpath` calls, and skipping redundant `workspace.json` writes and no-op refreshes.
+- Clean up Lua modules into smaller, focused helpers with consistent formatting.
+
+### Fixed
+
+- Restore `core.setup()` inside `ui.setup()`, guard `LazyVim.root` access, and prevent `TabEnter` from stealing focus or reopening hidden terminals during `core.open()`.
+- Check open Task and Fields buffers for unsaved edits before deleting workspaces or pending tasks, and wipe clean task buffers afterward.
+- Scope terminal winbars and task autocmds to their buffers with `BufWipeout` cleanup, and preserve winbars across in-place restart and resume.
+- Guard empty diff picker filters, non-file buffers in `terminal.send()`, and standby `:cd` wake-ups when an external buffer is open.
+
 ## [0.1.11] - 2026-11-30
 
 Hardening against races and error states ([#58](https://github.com/jacobandresen/taskbay.nvim/issues/58)).
@@ -125,6 +148,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.2.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.11...v0.2.0
 [0.1.11]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.8...v0.1.9
