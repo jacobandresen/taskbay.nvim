@@ -4,6 +4,20 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-06
+
+Close task tabs on finish and support finishing tasks via GitHub PR review and merge ([#73](https://github.com/jacobandresen/taskbay.nvim/issues/73)).
+
+### Added
+
+- `M.finish()` (`m`) supports pushing the task branch and opening/updating a Pull Request on GitHub when `remote_enabled = true` and a GitHub remote is present, controlled by `finish_mode` (`"local"`, `"pr"`, or `"ask"`, default `"ask"`).
+- `M.sync_prs()` (also run during `remote.sync_issues()`) checks open PRs and marks merged PRs finished, closing any open task tabs.
+- Panel and status support for `"in review"` and `"pr closed"` PR states, plus `PR #<number>` links in the task list.
+
+### Changed
+
+- Finishing a task (`M.finish()`) closes its open task tab(s) after a successful local merge or PR open/update.
+
 ## [0.2.6] - 2026-12-06
 
 Checklist-driven continuation, truncated live task updates, and `/compact` hints for small models.
@@ -297,6 +311,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.2.7]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.3...v0.2.4

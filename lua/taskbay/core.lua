@@ -129,6 +129,7 @@ function M.settings()
     max_agents = 3,
     remote = "github", -- the issue tracker driver: taskbay/remotes/<remote>.lua
     remote_enabled = false,
+    finish_mode = "ask", -- "local", "pr", or "ask" (PR only when remote_enabled and a GitHub remote exist)
     agent = "pi", -- the coding agent driver: taskbay/agents/<agent>.lua
     startup_agent = true, -- at startup in a Git repository, the main tab shows its agent
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
@@ -139,6 +140,10 @@ function M.settings()
     "taskbay.max_agents must be a positive integer"
   )
   assert(type(settings.remote_enabled) == "boolean", "taskbay.remote_enabled must be a boolean")
+  assert(
+    settings.finish_mode == "local" or settings.finish_mode == "pr" or settings.finish_mode == "ask",
+    "taskbay.finish_mode must be 'local', 'pr', or 'ask'"
+  )
   assert(type(settings.startup_agent) == "boolean", "taskbay.startup_agent must be a boolean")
   return settings
 end
@@ -403,6 +408,18 @@ local function restore_main_tab()
   opening = false
 end
 
+-- Close every tab of workspace, keeping a main tab so Neovim never closes its last tab.
+local function close_tabs(workspace)
+  local doomed = tabs_of(workspace)
+  if #doomed == 0 then return end
+  restore_main_tab() -- Neovim cannot close its last tab
+  for _, tab in ipairs(doomed) do
+    if vim.api.nvim_tabpage_is_valid(tab) then
+      vim.api.nvim_cmd({ cmd = "tabclose", bang = true, range = { vim.api.nvim_tabpage_get_number(tab) } }, {})
+    end
+  end
+end
+
 -- Where the user works: the task tab's worktree, else LazyVim's root when LazyVim is
 -- loaded, else the buffer's Git root, else the working directory (never a task worktree on the main tab).
 function M.root()
@@ -540,7 +557,7 @@ local REQUIRED_FIELDS = {
 }
 local OPTIONAL_FIELDS = {
   url = "string", session_file = "string", task_sha = "string", moved_from = "string",
-  started = "boolean", finished = "boolean", restarts = "number",
+  started = "boolean", finished = "boolean", restarts = "number", pr = "table",
 }
 local function valid_workspace(name, data)
   if type(data) ~= "table" or data.version ~= 1 or data.id ~= name or not tasks.valid_id(data.number) then
@@ -566,7 +583,7 @@ end
 
 -- What this editor last read from or wrote to each workspace.json. Another editor that ran the agent
 -- may have changed the session fields since: a save, or a start, here takes those it did not change.
-local SESSION_FIELDS = { "session", "session_file", "started", "restarts", "moved_from", "task_sha", "finished" }
+local SESSION_FIELDS = { "session", "session_file", "started", "restarts", "moved_from", "task_sha", "finished", "pr" }
 local known = {}
 local function merge_disk(workspace)
   local disk = stored(directory(workspace) .. "/workspace.json")
@@ -586,7 +603,7 @@ function M.save(workspace)
     task_root = workspace.task_root, task_file = workspace.task_file }
   for field in pairs(vim.tbl_extend("error", REQUIRED_FIELDS, OPTIONAL_FIELDS)) do data[field] = workspace[field] end
   M.write(directory(workspace) .. "/workspace.json", vim.json.encode(data))
-  known[workspace.id] = data -- a fresh table of plain values: nothing else holds it
+  known[workspace.id] = vim.deepcopy(data) -- a fresh table of plain values: nothing else holds it
 end
 
 function M.load()
@@ -1439,43 +1456,23 @@ local function reload_merged(root, names)
   end
 end
 
--- Finish a task: stop the agent if it is still running, commit whatever the agent left
--- in its worktree, merge the branch into the primary checkout's current branch,
--- and mark it finished. A human decision from the panel (m);
--- agents never merge.
-function M.finish(workspace)
-  assert_not_external(workspace, "finish")
-  M.validate(workspace)
-  assert(workspace.source == "local", "Only local tasks are finished this way")
-  local job = M.jobs[workspace.id]
-  local running = job and not job.exited
-  -- The primary checkout is the main worktree (listed first), never another task's worktree.
-  local primary = M.worktrees(workspace.path)[1]
-  assert(primary and primary.path ~= workspace.path, "The task runs in the main checkout; finish it there by hand")
-  assert(primary.branch, "No checked-out branch in the primary worktree to merge into")
-  local count, status_error = changed_count(workspace.path)
-  assert(count, "Cannot inspect worktree status: " .. tostring(status_error))
-  local primary_label = vim.fn.fnamemodify(primary.path, ":~")
-  local worktree_state = count == 0 and "clean"
-    or ("%d changed %s will be committed"):format(count, count == 1 and "file" or "files")
-  local message = "Finish " .. tasks.label(workspace) .. "\n\n"
-    .. (running and "The agent is stopped first; worktree changes are kept.\n" or "")
-    .. "Worktree: " .. worktree_state .. "\n"
-    .. "Merges " .. workspace.branch .. " into " .. primary.branch .. " (at " .. primary_label .. ")\n"
-    .. (workspace.finished and "Already finished before; the merge is repeated." or "")
-  local action = running and "Stop the agent, commit and merge" or "Commit and merge"
-  if M.choose({ "Cancel", action }, message) ~= action then return end
+-- Stop a running agent and commit any uncommitted worktree changes before finishing.
+local function commit_worktree(workspace, running, job)
   if running then
     assert(M.stop_wait(workspace, job), "The agent did not stop; inspect its terminal before finishing")
   end
   -- Count again: files can change while the dialog is open or before the agent has stopped.
-  count, status_error = changed_count(workspace.path)
+  local count, status_error = changed_count(workspace.path)
   assert(count, "Cannot inspect worktree status: " .. tostring(status_error))
   if count > 0 then
     git_long(workspace.path, "add", "-A")
     git_long(workspace.path, "commit", "-m", tasks.label(workspace))
     workspace.files = 0
   end
+end
+
+-- Merge workspace.branch into the primary checkout's current branch and mark finished.
+local function finish_local(workspace, primary, primary_label)
   local destination_branch = vim.trim(git(primary.path, "branch", "--show-current"))
   assert(destination_branch == primary.branch,
     "Merge destination branch changed; expected " .. primary.branch .. ", found "
@@ -1495,9 +1492,122 @@ function M.finish(workspace)
   local first = not workspace.finished
   workspace.finished = true
   M.save(workspace)
+  close_tabs(workspace)
   M.changed()
   notify(tasks.label(workspace) .. (first and " finished" or " merged again") .. ": " .. workspace.branch
     .. " -> " .. primary.branch .. " in " .. primary_label, vim.log.levels.INFO)
+end
+
+-- Push workspace.branch and open (or update) a Pull Request on GitHub for review and merge.
+local function finish_pr(workspace, primary, remote, repo)
+  git_long(workspace.path, "push", "-u", "origin", workspace.branch)
+  local existing = remote.find_pr and remote.find_pr(repo, workspace.branch) or nil
+  local pr
+  if existing and existing.state == "open" then
+    pr = existing
+  else
+    local ok_task, task = pcall(tasks.get, workspace)
+    local title = ok_task and task.title and task.title ~= "" and task.title or tasks.label(workspace)
+    local body = ok_task and task.body or ""
+    local ok_meta, meta = pcall(tasks.get_meta, workspace)
+    local issue_num = ok_meta and type(meta.origin) == "string" and meta.origin:match("#(%d+)$")
+    if issue_num and not body:lower():find("#" .. issue_num, 1, true) then
+      body = (body ~= "" and (body .. "\n\n") or "") .. "Closes #" .. issue_num
+    end
+    pr = remote.create_pr(repo, {
+      head = workspace.branch,
+      base = primary.branch,
+      title = title,
+      body = body,
+    })
+  end
+  workspace.pr = { number = pr.number, url = pr.url, state = pr.state or "open" }
+  M.save(workspace)
+  close_tabs(workspace)
+  M.changed()
+  local verb = existing and existing.state == "open" and "Updated" or "Opened"
+  notify(("%s PR #%d for %s: %s"):format(verb, pr.number, tasks.label(workspace), pr.url or ""), vim.log.levels.INFO)
+end
+
+-- Finish a task: stop the agent if it is still running, commit whatever the agent left
+-- in its worktree, and either merge locally or push and open a GitHub PR for review.
+-- A human decision from the panel (m); agents never merge.
+function M.finish(workspace)
+  assert_not_external(workspace, "finish")
+  M.validate(workspace)
+  assert(workspace.source == "local", "Only local tasks are finished this way")
+  local job = M.jobs[workspace.id]
+  local running = job and not job.exited
+  -- The primary checkout is the main worktree (listed first), never another task's worktree.
+  local primary = M.worktrees(workspace.path)[1]
+  assert(primary and primary.path ~= workspace.path, "The task runs in the main checkout; finish it there by hand")
+  assert(primary.branch, "No checked-out branch in the primary worktree to merge into")
+  local count, status_error = changed_count(workspace.path)
+  assert(count, "Cannot inspect worktree status: " .. tostring(status_error))
+  local settings = M.settings()
+  local mode = settings.finish_mode
+  local remote, repo
+  if mode ~= "local" then
+    local candidate = M.remote()
+    if settings.remote_enabled and candidate.create_pr and git_now(primary.path, "remote") ~= "" then
+      local ok_repo, resolved = pcall(candidate.repository, primary.path)
+      if ok_repo and resolved and resolved.repo then remote, repo = candidate, resolved end
+    end
+    if mode == "pr" then
+      assert(settings.remote_enabled, "GitHub integration is disabled; enable it before finishing via PR")
+      assert(remote and repo, "No GitHub repository available to open a PR")
+    end
+  end
+  local primary_label = vim.fn.fnamemodify(primary.path, ":~")
+  local worktree_state = count == 0 and "clean"
+    or ("%d changed %s will be committed"):format(count, count == 1 and "file" or "files")
+  local local_action = running and "Stop the agent, commit and merge" or "Commit and merge"
+  local pr_action = running and "Stop the agent, commit, push and open PR" or "Commit, push and open PR"
+  local choices = { "Cancel" }
+  if mode ~= "pr" then choices[#choices + 1] = local_action end
+  if remote and repo then choices[#choices + 1] = pr_action end
+  local message = "Finish " .. tasks.label(workspace) .. "\n\n"
+    .. (running and "The agent is stopped first; worktree changes are kept.\n" or "")
+    .. "Worktree: " .. worktree_state .. "\n"
+    .. (mode ~= "pr" and ("Merges " .. workspace.branch .. " into " .. primary.branch .. " (at " .. primary_label .. ")\n") or "")
+    .. (remote and repo and ("PR target: " .. repo.repo .. " (" .. workspace.branch .. " -> " .. primary.branch .. ")\n") or "")
+    .. (workspace.finished and "Already finished before; the merge is repeated." or "")
+  local chosen = M.choose(choices, message)
+  if chosen ~= local_action and chosen ~= pr_action then return end
+  commit_worktree(workspace, running, job)
+  if chosen == pr_action then
+    finish_pr(workspace, primary, remote, repo)
+  else
+    finish_local(workspace, primary, primary_label)
+  end
+end
+
+-- Poll open Pull Requests for workspaces in repo and mark merged ones finished.
+function M.sync_prs(repo)
+  local remote = M.remote()
+  if not remote.pr_status then return { merged = 0, closed = 0 } end
+  local merged, closed = 0, 0
+  for _, workspace in pairs(M.workspaces) do
+    if workspace.pr and workspace.pr.state == "open" and workspace.pr.number
+      and M.inside(workspace.task_root or workspace.path, repo.root) then
+      local ok, pr = pcall(remote.pr_status, repo, workspace.pr.number)
+      if ok and pr then
+        if pr.state == "merged" then
+          workspace.pr = { number = pr.number, url = pr.url or workspace.pr.url, state = "merged" }
+          workspace.finished = true
+          M.save(workspace)
+          close_tabs(workspace)
+          merged = merged + 1
+        elseif pr.state == "closed" then
+          workspace.pr = { number = pr.number, url = pr.url or workspace.pr.url, state = "closed" }
+          M.save(workspace)
+          closed = closed + 1
+        end
+      end
+    end
+  end
+  if merged > 0 or closed > 0 then M.changed() end
+  return { merged = merged, closed = closed }
 end
 
 function M.stop(workspace)
@@ -1573,12 +1683,7 @@ function M.delete(workspace)
   if job and not job.exited then
     assert(M.stop_wait(workspace, job), "The agent did not stop; inspect its terminal, then delete again")
   end
-  restore_main_tab() -- Neovim cannot close its last tab
-  for _, tab in ipairs(doomed) do
-    if vim.api.nvim_tabpage_is_valid(tab) then
-      vim.api.nvim_cmd({ cmd = "tabclose", bang = true, range = { vim.api.nvim_tabpage_get_number(tab) } }, {})
-    end
-  end
+  close_tabs(workspace)
   local root = assert(workspace.task_root, "Local task repository is missing")
   if missing_worktree then
     git(root, "worktree", "prune") -- drop the registration left behind by an external removal
@@ -1671,10 +1776,14 @@ function M.status(workspace)
   if not job then
     if workspace.finished then return "finished" end
     if external(workspace) then return "external" end
+    if workspace.pr and workspace.pr.state == "open" then return "in review" end
+    if workspace.pr and workspace.pr.state == "closed" then return "pr closed" end
     return uv.fs_stat(workspace.path) and (workspace.started and "stopped" or "prepared") or "missing"
   end
   if workspace.finished and job.exited then return "finished" end
   if job.exited and external(workspace) then return "external" end
+  if job.exited and workspace.pr and workspace.pr.state == "open" then return "in review" end
+  if job.exited and workspace.pr and workspace.pr.state == "closed" then return "pr closed" end
   if job.activity == "idle" and job.outcome == "error" then return "error" end
   -- A finished turn that left the worktree clean (counted after it settled) did not do the task.
   if job.activity == "idle" and job.worked and workspace.files == 0

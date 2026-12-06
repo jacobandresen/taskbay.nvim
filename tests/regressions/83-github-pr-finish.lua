@@ -1,0 +1,198 @@
+-- #83: finishing a task via GitHub PR review and merge: enablement gating, PR creation/update,
+-- issue linking, tab closing, PR sync (merged/closed), persistence, and panel rendering.
+local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-83" })
+local core = require("taskbay.core")
+local remote = require("taskbay.remote")
+local tasks = require("taskbay.store")
+local ui = require("taskbay.ui")
+
+T.snacks()
+core.setup()
+
+-- Set up an offline gh_stub.py on PATH and a bare origin remote for real git push.
+local plugin = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
+local stub_dir = T.temp .. "/gh"
+local bin_dir = T.temp .. "/bin"
+vim.fn.mkdir(stub_dir, "p")
+vim.fn.mkdir(bin_dir, "p")
+local state_file = stub_dir .. "/issues.json"
+local function write_gh_state(state)
+  vim.fn.writefile({ vim.json.encode(state) }, state_file)
+end
+local function read_gh_state()
+  return vim.json.decode(table.concat(vim.fn.readfile(state_file), "\n"))
+end
+write_gh_state({
+  issues = {
+    ["42"] = {
+      number = 42, title = "Linked issue", body = "Fix it.", state = "OPEN",
+      url = "https://github.com/octo/project/issues/42",
+      labels = {}, assignees = {}, comments = {},
+    },
+  },
+  prs = {},
+})
+vim.fn.writefile({
+  "#!/bin/sh",
+  'exec python3 ' .. vim.fn.shellescape(plugin .. "/tests/fixtures/gh_stub.py") .. ' "$@"',
+}, bin_dir .. "/gh")
+vim.uv.fs_chmod(bin_dir .. "/gh", 493)
+vim.env.GH_STUB_DIR = stub_dir
+vim.env.PATH = bin_dir .. ":" .. vim.env.PATH
+
+local origin = T.temp .. "/origin.git"
+assert(vim.system({ "git", "init", "--bare", origin }):wait().code == 0)
+
+local repository = T.create_repository("repo")
+local root = core.real(repository.root)
+assert(vim.system({ "git", "-C", root, "remote", "add", "origin", origin }):wait().code == 0)
+assert(vim.system({ "git", "-C", root, "push", "-u", "origin", "main" }):wait().code == 0)
+vim.cmd.cd(vim.fn.fnameescape(root))
+
+local function read_calls()
+  local path = stub_dir .. "/calls.jsonl"
+  if not vim.uv.fs_stat(path) then return {} end
+  return vim.tbl_map(vim.json.decode, vim.fn.readfile(path))
+end
+
+T.case("gating: remote_enabled, finish_mode validation, and offline fallback", function()
+  local ws = T.prepare(repository, "Gated task")
+  core.open(ws)
+  local task_tab = vim.api.nvim_get_current_tabpage()
+
+  -- 1. remote_enabled = false: only local merge is offered.
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = false, finish_mode = "ask" })
+  local seen_choices
+  local orig_choose = core.choose
+  core.choose = function(choices, message)
+    seen_choices = choices
+    return "Cancel"
+  end
+  T.await(function() core.finish(ws) end)
+  core.choose = orig_choose
+  assert(vim.deep_equal(seen_choices, { "Cancel", "Commit and merge" }), vim.inspect(seen_choices))
+  assert(vim.api.nvim_tabpage_is_valid(task_tab))
+
+  -- 2. finish_mode = "pr" with remote_enabled = false errors clearly.
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = false, finish_mode = "pr" })
+  local ok, err = pcall(T.await, function() core.finish(ws) end)
+  assert(not ok and tostring(err):find("GitHub integration is disabled", 1, true), tostring(err))
+
+  -- 3. Invalid finish_mode is rejected.
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { finish_mode = "invalid" })
+  local ok_bad, err_bad = pcall(core.settings)
+  assert(not ok_bad and tostring(err_bad):find("finish_mode", 1, true), tostring(err_bad))
+
+  -- 4. remote_enabled = true but gh fails (e.g. non-GitHub repo): ask mode falls back to local only.
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = true, finish_mode = "ask" })
+  local orig_gh_dir = vim.env.GH_STUB_DIR
+  vim.env.GH_STUB_DIR = T.temp .. "/missing-gh"
+  core.choose = function(choices)
+    seen_choices = choices
+    return "Cancel"
+  end
+  T.await(function() core.finish(ws) end)
+  core.choose = orig_choose
+  vim.env.GH_STUB_DIR = orig_gh_dir
+  assert(vim.deep_equal(seen_choices, { "Cancel", "Commit and merge" }), vim.inspect(seen_choices))
+end)
+
+T.case("finish via PR pushes branch, creates PR with linked issue, closes tab, and updates on re-finish", function()
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = true, finish_mode = "ask" })
+  local ws = T.prepare(repository, "PR workflow")
+  -- Link workspace's task to GitHub issue #42.
+  local meta = tasks.get_meta(ws)
+  meta.origin = "github:github.com/octo/project#42"
+  tasks.set_meta(ws, meta)
+
+  core.open(ws)
+  local task_tab = vim.api.nvim_get_current_tabpage()
+  T.write(ws.path .. "/feature.txt", { "v1" })
+
+  -- Finish with "Commit, push and open PR".
+  T.choose({ { match = "Finish", answer = "Commit, push and open PR" } })
+  T.messages = {}
+  T.await(function() core.finish(ws) end)
+
+  assert(not ws.finished, "PR creation must not mark task finished before PR is merged")
+  assert(core.status(ws) == "in review", "Status must be 'in review', got: " .. core.status(ws))
+  assert(type(ws.pr) == "table" and ws.pr.number == 1 and ws.pr.state == "open", vim.inspect(ws.pr))
+  assert(ws.pr.url == "https://github.com/octo/project/pull/1", vim.inspect(ws.pr))
+  assert(not vim.api.nvim_tabpage_is_valid(task_tab), "Task tab must close after opening PR")
+  assert(vim.api.nvim_get_current_tabpage() ~= task_tab)
+
+  -- Verify PR body in stub includes "Closes #42" and branch was pushed to origin.
+  local st = read_gh_state()
+  assert(st.prs["1"].body:find("Closes #42", 1, true), st.prs["1"].body)
+  assert(vim.system({ "git", "-C", origin, "rev-parse", "--verify", ws.branch }):wait().code == 0,
+    "Branch must be pushed to origin")
+
+  -- Panel shows "in review" and "PR #1".
+  ui.dashboard()
+  T.sleep(100)
+  local panel_lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+  vim.cmd.close()
+  assert(panel_lines:find("in review", 1, true) and panel_lines:find("PR #1", 1, true), panel_lines)
+
+  -- Reopen task tab, make another edit, and finish with finish_mode = "pr" (only PR choice offered).
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { finish_mode = "pr" })
+  core.open(ws)
+  local task_tab_2 = vim.api.nvim_get_current_tabpage()
+  T.write(ws.path .. "/feature.txt", { "v2" })
+  local pr_choices
+  local orig_choose = core.choose
+  core.choose = function(choices)
+    pr_choices = choices
+    return choices[2]
+  end
+  T.await(function() core.finish(ws) end)
+  core.choose = orig_choose
+
+  assert(vim.deep_equal(pr_choices, { "Cancel", "Commit, push and open PR" }), vim.inspect(pr_choices))
+  assert(not vim.api.nvim_tabpage_is_valid(task_tab_2), "Reopened tab must close after updating PR")
+  assert(#vim.tbl_keys(read_gh_state().prs) == 1, "Must update existing PR, not create a second one")
+end)
+
+T.case("sync_issues / sync_prs marks merged PRs finished, closes tabs, and handles closed PRs", function()
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = true, finish_mode = "pr" })
+
+  -- Reopen PR #1's tab and mark PR #1 MERGED on GitHub.
+  local ws1
+  for _, w in pairs(core.workspaces) do
+    if w.pr and w.pr.number == 1 then ws1 = w end
+  end
+  assert(ws1, "PR #1 workspace must exist")
+  core.open(ws1)
+  local open_tab = vim.api.nvim_get_current_tabpage()
+
+  local st = read_gh_state()
+  st.prs["1"].state = "MERGED"
+  write_gh_state(st)
+
+  -- Also create a second PR that gets CLOSED without merging.
+  local ws2 = T.prepare(repository, "Closed PR task")
+  core.open(ws2)
+  T.write(ws2.path .. "/closed.txt", { "x" })
+  T.choose({ { match = "Finish", answer = "Commit, push and open PR" } })
+  T.await(function() core.finish(ws2) end)
+  assert(ws2.pr and ws2.pr.number == 2)
+
+  st = read_gh_state()
+  st.prs["2"].state = "CLOSED"
+  write_gh_state(st)
+
+  -- Run remote.sync_issues() which runs asynchronously and syncs open PRs.
+  T.choose({ { match = "Sync", answer = "Sync issues" } })
+  T.messages = {}
+  remote.sync_issues()
+  assert(vim.wait(3000, function() return T.notified("Synced") end, 20), table.concat(T.messages, "\n"))
+
+  assert(ws1.finished and ws1.pr.state == "merged" and core.status(ws1) == "finished",
+    "Merged PR must mark workspace finished: " .. vim.inspect(ws1.pr))
+  assert(not vim.api.nvim_tabpage_is_valid(open_tab), "Syncing a merged PR must close its open tab")
+
+  assert(not ws2.finished and ws2.pr.state == "closed" and core.status(ws2) == "pr closed",
+    "Closed-without-merge PR must show 'pr closed' and stay unfinished: " .. vim.inspect(ws2.pr))
+end)
+
+T.done("regression #83: GitHub PR finish and sync")

@@ -19,6 +19,7 @@ ISSUE_FIELDS = {
     "stateReason", "subIssues", "subIssuesSummary", "title", "updatedAt", "url",
 }
 REPO_FIELDS = {"nameWithOwner", "url", "defaultBranchRef", "name", "owner", "id"}
+PR_FIELDS = {"number", "url", "state", "headRefName", "baseRefName", "title", "body"}
 FLAGS = {  # value-taking flags per command; True marks a boolean flag
     ("repo", "view"): {"--json": False},
     ("issue", "list"): {"--repo": False, "--limit": False, "--json": False, "--search": False, "--state": False, "--assignee": False},
@@ -31,6 +32,9 @@ FLAGS = {  # value-taking flags per command; True marks a boolean flag
     ("issue", "create"): {"--repo": False, "--title": False, "--body": False, "--body-file": False},
     ("issue", "close"): {"--repo": False, "--comment": False, "--reason": False},
     ("issue", "reopen"): {"--repo": False, "--comment": False},
+    ("pr", "list"): {"--repo": False, "--head": False, "--state": False, "--limit": False, "--json": False},
+    ("pr", "create"): {"--repo": False, "--head": False, "--base": False, "--title": False, "--body": False, "--body-file": False},
+    ("pr", "view"): {"--repo": False, "--json": False},
 }
 
 
@@ -81,13 +85,42 @@ def main():
         log.write(json.dumps({"argv": args}) + "\n")
     state = json.load(open(STATE))
     repo_flag = one(flags, "--repo")
-    if command[0] == "issue" and repo_flag not in (REPO, "github.com/" + REPO):
+    if command[0] in ("issue", "pr") and repo_flag not in (REPO, "github.com/" + REPO):
         fail("unknown repository: %s" % repo_flag)
     body = sys.stdin.read() if one(flags, "--body-file") == "-" else one(flags, "--body")
     issues = state["issues"]
+    prs = state.setdefault("prs", {})
+    if isinstance(prs, list):
+        prs = {}
+        state["prs"] = prs
     if command == ("repo", "view"):
         data = {"nameWithOwner": REPO, "url": "https://github.com/" + REPO, "defaultBranchRef": {"name": "main"}}
         print(json.dumps({k: data.get(k) for k in fields(flags, REPO_FIELDS)}))
+    elif command == ("pr", "list"):
+        wanted = fields(flags, PR_FIELDS)
+        head = one(flags, "--head")
+        state_filter = (one(flags, "--state") or "open").lower()
+        found = [
+            p for p in prs.values()
+            if (not head or p.get("headRefName") == head)
+            and (state_filter == "all" or p.get("state", "OPEN").lower() == state_filter)
+        ]
+        found = found[: int(one(flags, "--limit") or 30)]
+        print(json.dumps([{k: p.get(k) for k in wanted} for p in found]))
+    elif command == ("pr", "create"):
+        number = max([int(n) for n in prs] or [0]) + 1
+        prs[str(number)] = {
+            "number": number, "title": one(flags, "--title"), "body": body or "", "state": "OPEN",
+            "headRefName": one(flags, "--head"), "baseRefName": one(flags, "--base"),
+            "url": "https://github.com/%s/pull/%d" % (REPO, number),
+        }
+        json.dump(state, open(STATE, "w"))
+        print(prs[str(number)]["url"])
+    elif command == ("pr", "view"):
+        if len(positional) != 1 or positional[0] not in prs:
+            fail("pr not found: %s" % positional)
+        pr = prs[positional[0]]
+        print(json.dumps({k: pr.get(k) for k in fields(flags, PR_FIELDS)}))
     elif command == ("issue", "list"):
         wanted = fields(flags, ISSUE_FIELDS)
         state_filter = (one(flags, "--state") or "open").lower()

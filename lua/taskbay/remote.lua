@@ -384,17 +384,19 @@ function M.sync_issues(repository, opts)
         if not synced then failures[#failures + 1] = "#" .. item.number .. ": " .. tostring(sync_error) end
       end
     end
+    local prs = core.sync_prs(repo)
     core.changed()
     if #failures > 0 then
       core.notify(("Could not sync %d %s issue(s):\n%s"):format(#failures, remote.title, table.concat(failures, "\n")))
     end
-    if created_count == 0 and updated_count == 0 and #conflicts == 0 then
+    local pr_note = prs.merged > 0 and ("; %d PR(s) merged"):format(prs.merged) or ""
+    if created_count == 0 and updated_count == 0 and #conflicts == 0 and prs.merged == 0 then
       core.notify(("All %d %s issues are already in sync"):format(unchanged_count, remote.title), vim.log.levels.INFO)
       return
     end
     local extra = #conflicts > 0 and ("; kept local edits in " .. table.concat(conflicts, ", ")) or ""
-    core.notify(("Synced %s issues: %d imported, %d updated, %d unchanged%s")
-      :format(remote.title, created_count, updated_count, unchanged_count, extra), vim.log.levels.INFO)
+    core.notify(("Synced %s issues: %d imported, %d updated, %d unchanged%s%s")
+      :format(remote.title, created_count, updated_count, unchanged_count, extra, pr_note), vim.log.levels.INFO)
   end)
 end
 
