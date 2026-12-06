@@ -17,10 +17,14 @@ local function pick_readme(agent)
   for index, item in ipairs(picker:items()) do
     if item.file and vim.fs.basename(item.file) == "README.md" then picker.list:view(index) end
   end
-  vim.wait(100, function() return false end) -- the cursor moves asynchronously
+  assert(vim.wait(3000, function() -- the cursor moves asynchronously
+    local item = picker:current()
+    return item and item.file and vim.fs.basename(item.file) == "README.md"
+  end, 10), "The explorer cursor must reach README.md")
   picker.main = agent -- the window the explorer came from: the agent
   picker:action("confirm")
-  vim.wait(300, function() return false end)
+  vim.wait(3000, function() return vim.api.nvim_buf_get_name(0) == readme end, 10) -- slower under coverage tracing
+  vim.wait(100, function() return false end) -- the guard settles
   local focused = vim.api.nvim_buf_get_name(0)
   picker:close()
   return focused
@@ -36,7 +40,9 @@ for _, alone in ipairs({ false, true }) do
     local focused = pick_readme(agent)
     assert(vim.api.nvim_win_get_buf(agent) == job.buf, "The agent must keep its window")
     assert(#vim.fn.win_findbuf(vim.fn.bufnr(readme)) == 1 and focused == readme,
-      "The file must open, focused, in a window of its own")
+      "The file must open, focused, in a window of its own: focused " .. focused .. ", windows "
+        .. vim.inspect(vim.tbl_map(function(w) return vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)) end,
+          vim.api.nvim_tabpage_list_wins(0))))
     vim.api.nvim_buf_delete(vim.fn.bufnr(readme), { force = true })
   end)
 end

@@ -5,8 +5,7 @@
 -- interface and the normalised issue shape, so another tracker (GitLab: glab) is one file.
 --
 --   title, glyph                       display name and Nerd Font icon
---   repository(root) -> repo           tasks.checkout(root) plus repo ("owner/name"), host, url,
---                                      default_branch
+--   repository(root) -> repo           tasks.checkout(root) plus repo ("owner/name") and host
 --   list(repo, query, limit, opts) -> issues
 --                                      opts: state ("all"), assignee ("@me");
 --                                      rows: { number, title, url, state, labels }
@@ -60,9 +59,8 @@ end
 
 function M.repository(root)
   local repo = tasks().checkout(root)
-  local info = decode(core().run({ "gh", "repo", "view", "--json", "nameWithOwner,url,defaultBranchRef" }, root).stdout)
-  repo.repo, repo.host, repo.url = info.nameWithOwner, info.url:match("^https?://([^/]+)"), info.url
-  repo.default_branch = info.defaultBranchRef and info.defaultBranchRef.name
+  local info = decode(core().run({ "gh", "repo", "view", "--json", "nameWithOwner,url" }, root).stdout)
+  repo.repo, repo.host = info.nameWithOwner, info.url:match("^https?://([^/]+)")
   return repo
 end
 

@@ -228,6 +228,7 @@ providers["local"] = {
       assert(fd, "Cannot create local task: " .. tostring(err))
       local written, write_err = vim.uv.fs_write(fd, data, 0)
       vim.uv.fs_close(fd)
+      if written ~= #data then vim.uv.fs_unlink(path) end -- no half task keeps its number
       assert(written == #data, write_err or ("Incomplete task write: " .. path))
       return task
     end)
@@ -262,6 +263,7 @@ end
 
 function M.parse(lines)
   local title = lines[1] and lines[1]:match("^# (.+)$")
+  assert(not (lines[1] or ""):match("^#%s*$"), "Write the task's title after '# ' on the first line")
   assert(title and vim.trim(title) ~= "" and not title:find("[\r\n]") and lines[2] == "",
     "Keep '# Title', then a blank line and the Markdown body")
   return { title = title, body = table.concat(lines, "\n", 3) }
@@ -320,7 +322,7 @@ function M.set_meta(target, meta)
   core().write(path, vim.json.encode(meta) .. "\n")
 end
 
-local function enabled(target)
+function M.enabled(target)
   assert(source(target) == "local" or core().settings().remote_enabled,
     "The issue tracker integration is disabled; set vim.g.taskbay.remote_enabled = true to enable it")
 end
@@ -328,24 +330,24 @@ end
 function M.repository(root, kind)
   local target = { source = kind == nil and "local" or kind }
   local driver = M.driver(target)
-  enabled(target)
+  M.enabled(target)
   local repo = driver.repository(root)
   repo.source = target.source
   return repo
 end
 
 function M.list(repo, query, limit, opts)
-  enabled(repo)
+  M.enabled(repo)
   return M.driver(repo).list(repo, query, limit or 50, opts)
 end
 
 function M.get(target)
-  enabled(target)
+  M.enabled(target)
   return M.driver(target).get(target)
 end
 
 function M.update(target, title, body, extra)
-  enabled(target)
+  M.enabled(target)
   check_title(title)
   assert(type(body) == "string", "Task body must be Markdown text")
   return M.driver(target).update(target, title, body, extra)
@@ -362,7 +364,7 @@ function M.delete(target)
 end
 
 function M.create(repo, title, body)
-  enabled(repo)
+  M.enabled(repo)
   check_title(title)
   assert(body == nil or type(body) == "string", "Task body must be Markdown text")
   return M.driver(repo).create(repo, title, body)

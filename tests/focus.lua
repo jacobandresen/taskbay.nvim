@@ -67,10 +67,10 @@ H.run("taskbay focus: window keys, mouse, Space a p and F6 move focus into the a
   keys("<C-w>l")
   wait_for("Into the agent", in_agent)
   keys("<C-\\><C-n><Space>aw")
-  wait_for("The panel must open", "return e2e.float_lines('Task Workspaces') ~= nil")
+  wait_for("The panel must open", "return e2e.float_lines('Tasks') ~= nil")
   keys("q")
   wait_for("Closing the panel must return to the agent",
-    "return vim.api.nvim_get_current_buf() == e2e.job(1).buf and e2e.float_lines('Task Workspaces') == nil")
+    "return vim.api.nvim_get_current_buf() == e2e.job(1).buf and e2e.float_lines('Tasks') == nil")
   vim.wait(200)
   assert(lua("return vim.fn.mode() == 'n'"), "Closing the panel must not switch the agent back into input")
   keys("<C-w>h")

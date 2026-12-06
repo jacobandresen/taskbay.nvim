@@ -57,7 +57,7 @@ H.run("regression #39: real tabline clicks focus selected task agents", function
     return vim.api.nvim_get_current_buf() == require("taskbay.core").jobs.mouse.buf and vim.fn.mode() == "t"
   ]])
 
-  click("Tab 1")
+  click("project main")
   H.wait_for("Unrelated tabs retain native mouse selection", "return vim.api.nvim_get_current_tabpage() == mouse_other")
   click("repo#42")
   H.wait_for("Clicking another task tab must focus its live terminal", [[

@@ -169,7 +169,7 @@ T.case("disabled integration, confirmed import/export, preserved Markdown and or
   choice = "Cancel"
   last_prompt = nil
   action(function() return require("taskbay.remote").import_task("https://github.com/test/repo/issues/44#issuecomment-1") end)
-  assert(last_prompt and last_prompt:find("#44 in test/repo", 1, true), "Issue URLs with fragments are accepted")
+  assert(last_prompt and last_prompt:find("test/repo#44 into local tasks", 1, true), "Issue URLs with fragments are accepted")
   action(function() return require("taskbay.remote").import_task("not-an-issue") end)
   assert(messages[#messages]:find("positive issue number or GitHub issue URL", 1, true))
   choice = "Import as local task"
@@ -240,8 +240,8 @@ T.case("disabled integration, confirmed import/export, preserved Markdown and or
   gh_issues[43].state = "CLOSED"
   gh_issues[42].body = "Remote edit conflicting with local revision"
   action(function() return require("taskbay.remote").sync_issues() end)
-  assert(messages[#messages]:find("0 imported, 2 updated", 1, true)
-    and messages[#messages]:find("1 kept local edits", 1, true), tostring(messages[#messages]))
+  assert(messages[#messages]:find("0 imported, 1 updated", 1, true)
+    and messages[#messages]:find("kept local edits in #", 1, true), tostring(messages[#messages]))
   assert(tasks.get(task2).title == "Second issue renamed"
     and vim.api.nvim_buf_get_name(buf2):find("002%-second%-issue%-renamed%.md$") ~= nil
     and core.workspaces["sync-ws"].title == "Second issue renamed"
@@ -262,7 +262,7 @@ T.case("disabled integration, confirmed import/export, preserved Markdown and or
   tasks.update(legacy, "Edited before syncing", "Local body")
   gh_issues[44].body = "Remote change after the old import"
   action(function() return require("taskbay.remote").sync_issues() end)
-  assert(tasks.get(legacy).title == "Edited before syncing" and messages[#messages]:find("2 kept local edits", 1, true),
+  assert(tasks.get(legacy).title == "Edited before syncing" and messages[#messages]:find("kept local edits in #", 1, true),
     "Old sidecars keep saved local edits: " .. tostring(messages[#messages]))
   -- A task file deleted outside Taskbay is reported; sync reports it instead of stopping with a raw error.
   local orphan = repo.root .. "/.tasks/098.json"

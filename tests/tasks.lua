@@ -29,9 +29,10 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   assert(tasks.identity({ source = "local", task_root = repo.root, number = 1000000000000001 })
     ~= tasks.identity({ source = "local", task_root = repo.root, number = 1000000000000002 }),
     "Large valid task IDs must not collide through scientific notation")
-  for _, lines in ipairs({ {}, { "# ", "", "Body" }, { "Title", "", "Body" }, { "# Title", "Body" } }) do
+  for _, lines in ipairs({ {}, { "Title", "", "Body" }, { "# Title", "Body" } }) do
     expect_error(function() tasks.parse(lines) end, "Keep '# Title'")
   end
+  expect_error(function() tasks.parse({ "# ", "", "Body" }) end, "Write the task's title after '# '")
   local progress = tasks.actions({ body = "Intro\n- [ ] first\n- [x] second\n* [X] third\n- [ ]\n- plain line" })
   assert(progress.done == 2 and progress.total == 4, vim.inspect(progress))
   assert(tasks.actions({ body = "no checklist" }).total == 0, "Tasks may have no action list")
@@ -257,7 +258,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   assert(dash_footer():find("R restart", 1, true) and dash_footer():find("m finish", 1, true)
     and dash_footer():find("x stop", 1, true) == nil,
     ("The footer must follow the selected row (footer=%s)"):format(dash_footer()))
-  assert(dash_desc("m") == "Finish: Commit, Merge, Mark Finished" and dash_desc("d") == "Diff"
+  assert(dash_desc("m") == "Finish (Commit + Merge)" and dash_desc("d") == "Diff"
     and dash_desc("p") == "Start / Resume Agent", "Dashboard keys carry descriptions")
   for _, key in ipairs({ "a", "D", "E", "Q", "i", "g" }) do
     assert(dash_desc(key) == "missing", "Duplicate or hint key must not be mapped: " .. key)
@@ -330,7 +331,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
     "An empty task must not create an invalid file")
   assert(vim.wo.winbar:find(":write creates", 1, true))
   vim.cmd("silent write")
-  assert(vim.bo.modified and #tasks.list(repo) == 3 and messages[#messages]:find("Keep '# Title'", 1, true),
+  assert(vim.bo.modified and #tasks.list(repo) == 3 and messages[#messages]:find("Write the task's title after '# '", 1, true),
     "A missing title must leave the draft editable and create no task")
   vim.api.nvim_buf_set_lines(draft, 0, -1, false, { "# My own task", "", "My description.", "", "- [ ] My next step" })
   vim.api.nvim_cmd({ cmd = "write", args = { temp .. "/elsewhere.md" } }, {})

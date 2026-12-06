@@ -56,6 +56,8 @@ function M.preview(ctx)
   end)
 end
 
+local scope_names = { working = "working changes", issue = "changes since base" }
+
 function M.review(workspace, scope)
   local path = workspace and workspace.path or core.root()
   local selected_scope = scope or "working"
@@ -73,17 +75,18 @@ function M.review(workspace, scope)
       if #rows > 0 then selected_scope = "issue" end
     end
     if #rows == 0 then
-      core.notify("No " .. selected_scope .. " changes", vim.log.levels.INFO)
+      core.notify(workspace and not scope and ("No changes in " .. tasks.label(workspace) .. " yet")
+        or ("No " .. scope_names[selected_scope]), vim.log.levels.INFO)
       return
     end
     Snacks.picker({
-      title = (" %s changes (%d)%s "):format(
-        selected_scope, #rows, workspace and (" · " .. tasks.label(workspace)) or ""),
+      title = (" %s (%d)%s "):format(
+        scope_names[selected_scope], #rows, workspace and (" · " .. tasks.label(workspace)) or ""),
       cwd = path,
       items = rows,
       format = format_row,
       preview = M.preview,
-      layout = core.picker_layout(vim.o.columns < 90 and 0.25 or 0.3, 0.9,
+      layout = core.picker_layout(vim.o.columns < 90 and 0.4 or 0.3, 0.9,
         " Enter open  C-g working/base  C-r refresh ", true),
       previewers = { diff = { style = "syntax" } },
       confirm = function(picker, item)

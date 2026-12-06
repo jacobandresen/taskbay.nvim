@@ -32,7 +32,7 @@ local function sync()
 end
 
 T.case("local field edits survive a sync; untouched fields follow the issue", function()
-  finish(function() remote.import_task(7) end, "Imported 1 issue")
+  finish(function() remote.import_task(7) end, "Imported Fake #7 as local task")
   local meta = tasks.get_meta(target)
   meta.labels, meta.milestone = { "triage", "local-only" }, "v1" -- edited in Fields
   tasks.set_meta(target, meta)
@@ -47,7 +47,7 @@ T.case("a field changed on both sides keeps the local value and is reported", fu
   issue.labels = { "triage", "p1" }
   local meta = sync()
   assert(vim.deep_equal(meta.labels, { "triage", "local-only" }), vim.inspect(meta.labels))
-  assert(T.notified("1 kept local edits"), table.concat(T.messages, "\n"))
+  assert(T.notified("kept local edits in #7"), table.concat(T.messages, "\n"))
 end)
 
 T.case("a field reverted to the synced value follows the issue again", function()

@@ -20,8 +20,9 @@ local function deliver(channel, text)
   core.notify("The agent has exited; start it with " .. core.key("agent"), vim.log.levels.WARN)
 end
 
+-- The standalone agent works in the main checkout (on the main branch), never in a task's worktree.
 local function opts()
-  local cwd = core.root()
+  local cwd = core.home(core.root())
   -- Inside the agent's own terminal, keep the directory it was opened with: Snacks finds a terminal
   -- by command, directory and count, and the terminal buffer's own root can differ (#25, #14).
   local term = vim.b.snacks_terminal
@@ -31,7 +32,7 @@ local function opts()
   return { cwd = cwd, count = 1, win = {
     b = { taskbay_agent = true }, position = "right", width = 0.5,
     wo = { number = false, relativenumber = false, signcolumn = "no",
-      winbar = " \u{f085} " .. core.agent().title .. " (standalone) " },
+      winbar = " \u{f085} " .. core.agent().title .. " " },
   } }
 end
 
@@ -81,6 +82,26 @@ function M.toggle(resume)
   Snacks.terminal.toggle(argv, opts())
 end
 
+-- At startup in a Git repository the main tab shows its agent, the cursor staying where it was.
+-- Snacks may load after Taskbay: waited for, briefly.
+function M.startup(tries)
+  tries = tries or 20
+  -- Not in a Neovim opened from a terminal inside Neovim, nor for a file Git hands over (a commit message).
+  if not core.settings().startup_agent or core.current() or vim.env.NVIM
+    or vim.api.nvim_buf_get_name(0):find("/%.git/") or vim.fn.executable(command()[1]) ~= 1 then
+    return
+  end
+  if not Snacks then
+    if tries > 0 then vim.defer_fn(function() M.startup(tries - 1) end, 100) end
+    return
+  end
+  if running() or not core.common(core.root()) then return end
+  local win = vim.api.nvim_get_current_win()
+  M.toggle()
+  vim.api.nvim_set_current_win(win)
+  vim.cmd.stopinsert()
+end
+
 -- True while context can be sent: a managed agent runs or an agent terminal exists.
 function M.available() return core.live() > 0 or running() ~= nil end
 
@@ -96,11 +117,11 @@ function M.send(visual)
   local term = not workspace and running() or nil
   local job = workspace and core.jobs[workspace.id]
   if not term and (not job or job.exited) then
-    return core.notify("Start the agent with " .. core.key("agent"), vim.log.levels.WARN)
+    return core.notify("Start the agent first (" .. core.key("agent") .. ")", vim.log.levels.WARN)
   end
   local file = vim.api.nvim_buf_get_name(source)
   if file == "" or vim.bo[source].buftype ~= "" then
-    return core.notify("Save the buffer first", vim.log.levels.WARN)
+    return core.notify("Only file buffers can be sent; switch to a file (or :write a new one)", vim.log.levels.WARN)
   end
   local root = workspace and workspace.path or opts().cwd
   if not core.inside(file, root) then
@@ -140,7 +161,7 @@ function M.review()
   local workspace = core.current()
   local job = workspace and core.jobs[workspace.id]
   if not job or job.exited then
-    return core.notify("Start the task's agent with " .. core.key("agent") .. " first", vim.log.levels.WARN)
+    return core.notify("Start the agent first (" .. core.key("agent") .. ")", vim.log.levels.WARN)
   end
   if not job.model or job.model == "" then
     return core.notify("The agent has not reported its active model yet; inspect its terminal", vim.log.levels.WARN)

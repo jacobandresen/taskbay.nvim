@@ -231,7 +231,7 @@ local helpers = [[
     return vim.bo.filetype == "snacks_input" or vim.fn.mode() == "c"
   end
   function e2e.dashboard_row(number)
-    local lines = e2e.float_lines("Task Workspaces") or {}
+    local lines = e2e.float_lines("Tasks") or {}
     for row, line in ipairs(lines) do
       if line:find(" #" .. number .. " ", 1, true) then return row end
     end
