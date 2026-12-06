@@ -326,7 +326,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   end
   assert(restarted.event == "started" and in_worktree(restarted.cwd, 1) and not restarted.resumed, vim.inspect(restarted))
   assert(restarted.prompt:find("Also add a goodbye() alias.", 1, true), "The restart sends the edited description")
-  assert(restarted.prompt:find("previous conversation already worked", 1, true),
+  assert(restarted.prompt:find("A previous run stopped in this worktree", 1, true),
     "The restarted prompt tells pi to pick up the worktree's existing work")
   assert(restarted.args[vim.fn.index(restarted.args, "--session-id") + 2]:match("%-r1$"), "A fresh session id")
   assert(uv.fs_stat(worktree(1) .. "/kept-work.txt"), "Restarting keeps the worktree's changes")

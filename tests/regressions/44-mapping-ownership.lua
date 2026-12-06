@@ -1,6 +1,6 @@
 -- #44: contextual keys may remove only mappings Taskbay installed and still owns.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({
-  name = "regression-44", settings = { keys = { task = "<F8>", review = "<F9>", send = "<F10>" } },
+  name = "regression-44", settings = { keys = { task = "<F8>", send = "<F10>" } },
 })
 local terminal = require("taskbay.terminal")
 local keys = require("taskbay.core").settings().keys
@@ -16,7 +16,7 @@ local function refresh(available)
   assert(vim.wait(1000, function() return done end, 10), "Mapping refresh did not run")
 end
 local function clear()
-  for _, key in ipairs({ keys.task, keys.review, keys.send }) do
+  for _, key in ipairs({ keys.task, keys.send }) do
     for _, mode in ipairs({ "n", "x" }) do pcall(vim.keymap.del, mode, key) end
   end
 end
@@ -24,27 +24,26 @@ end
 T.case("existing user mappings survive setup and refresh", function()
   local user = function() end
   vim.keymap.set("n", keys.task, "<Nop>")
-  vim.keymap.set("n", keys.review, user)
   vim.keymap.set("n", keys.send, user)
   vim.keymap.set("x", keys.send, "<Nop>")
   require("taskbay.ui").setup()
   refresh(false)
   assert(mapped(keys.task).rhs == "<Nop>")
-  assert(mapped(keys.review).callback == user and mapped(keys.send).callback == user)
+  assert(mapped(keys.send).callback == user)
   assert(mapped(keys.send, "x").rhs == "<Nop>")
   refresh(true)
   assert(mapped(keys.task).rhs == "<Nop>" and mapped(keys.send).callback == user)
   refresh(false)
-  assert(mapped(keys.review).callback == user and mapped(keys.send, "x").rhs == "<Nop>")
+  assert(mapped(keys.send).callback == user and mapped(keys.send, "x").rhs == "<Nop>")
   clear()
 end)
 
 T.case("Taskbay mappings disappear when their actions are unavailable", function()
   refresh(true)
-  for _, key in ipairs({ keys.task, keys.review, keys.send }) do assert(mapped(key).callback) end
+  for _, key in ipairs({ keys.task, keys.send }) do assert(mapped(key).callback) end
   assert(mapped(keys.send, "x").callback)
   refresh(false)
-  for _, key in ipairs({ keys.task, keys.review, keys.send }) do assert(next(mapped(key)) == nil) end
+  for _, key in ipairs({ keys.task, keys.send }) do assert(next(mapped(key)) == nil) end
   assert(next(mapped(keys.send, "x")) == nil)
 end)
 
@@ -56,7 +55,7 @@ T.case("user replacements of installed mappings survive", function()
   refresh(false)
   assert(mapped(keys.send).callback == replacement)
   assert(mapped(keys.send, "x").rhs == "<Nop>")
-  assert(next(mapped(keys.task)) == nil and next(mapped(keys.review)) == nil)
+  assert(next(mapped(keys.task)) == nil)
   clear()
 end)
 

@@ -19,15 +19,13 @@ removing worktrees. **Worktrees are not sandboxes:** agents run with your permis
 ## ⚓ Install
 
 Neovim 0.12+, Git, [snacks.nvim](https://github.com/folke/snacks.nvim), and an agent:
-[pi](https://github.com/earendil-works/pi) by default (needs npm once). For
+[pi](https://github.com/earendil-works/pi) by default. For
 GitHub issues you also need [gh](https://cli.github.com) (optional).
 
 ```lua
 { "jacobandresen/taskbay.nvim", version = "*", lazy = false,
   dependencies = { "folke/snacks.nvim" }, opts = {} }
 ```
-
-lazy.nvim runs `build.lua`; with other managers, run `:TaskbaySetup` once.
 
 ## 🗺️ Workflow
 
