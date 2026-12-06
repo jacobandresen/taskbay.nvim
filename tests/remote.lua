@@ -63,7 +63,7 @@ T.case("drafts, fields, publish, import and export through a second driver", fun
   -- Import copies the issue into a local task; its sidecar keeps the driver's raw data.
   choice = "Import as local task"
   await(function() require("taskbay.remote").import_issues(core.repository(root, "fake"), { { number = 7 } }) end)
-  assert(vim.wait(5000, function() return last("Imported 1 issue(s)") end, 10), table.concat(messages, "\n"))
+  assert(vim.wait(5000, function() return last("Imported Fake #7 as local task #") end, 10), table.concat(messages, "\n"))
   local imported
   await(function() imported = tasks.list(core.repository(root))[1] end)
   local meta = tasks.get_meta(imported)

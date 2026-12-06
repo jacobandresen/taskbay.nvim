@@ -16,6 +16,7 @@ local T = { name = opts.name or "test", plugin = plugin, messages = {} }
 T.temp = assert(uv.fs_mkdtemp(uv.os_tmpdir() .. "/taskbay-" .. T.name .. "-XXXXXX"))
 vim.g.taskbay = vim.tbl_extend("force", {
   state_dir = T.temp .. "/state",
+  startup_agent = false,
   pi = { cmd = plugin .. "/tests/fixtures/pi_stub.py" },
 }, opts.settings or {})
 vim.notify = function(message) T.messages[#T.messages + 1] = tostring(message) end

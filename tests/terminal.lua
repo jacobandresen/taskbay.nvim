@@ -11,7 +11,8 @@ vim.api.nvim_chan_send = function(channel, text)
   if channel == "closed" then error("Can't send data to closed stream") end
   sent[#sent + 1] = { channel = channel, text = text }
 end
-local core = { jobs = {}, live_count = 0 }
+local core = { jobs = {}, live_count = 0, common = function(path) return path end }
+function core.home(root) return root end
 function core.current() return core.workspace end
 function core.live() return core.live_count end
 function core.task(fn) fn() end
@@ -76,8 +77,8 @@ _G.Snacks = { terminal = {
 } }
 agents.toggle()
 assert(toggled.cmd[1] == "pi" and toggled.options.cwd == root
-  and toggled.options.win.wo.winbar:find("Pi (standalone)", 1, true),
-  "Plain pi toggles a Snacks terminal in the root with a standalone winbar")
+  and vim.trim(toggled.options.win.wo.winbar) == "\u{f085} Pi",
+  "Plain pi toggles a Snacks terminal in the main checkout, its winbar just Pi")
 local focused
 term.attached, term.win, toggled = true, vim.api.nvim_get_current_win(), nil
 function term:win_valid() return true end
@@ -133,16 +134,16 @@ assert(#calls == 0 and vim.api.nvim_get_current_buf() ~= term_buf, "Without resu
 -- send: refusals.
 reset(nil)
 source("plain.txt", { "x" })
-expect("Start the agent with Space a p", function() agents.send(false) end)
+expect("Start the agent first (Space a p)", function() agents.send(false) end)
 reset(workspace, { channel = 7, exited = true })
-expect("Start the agent with Space a p", function() agents.send(false) end)
+expect("Start the agent first (Space a p)", function() agents.send(false) end)
 reset(workspace, { channel = 7 })
 source(nil, { "x" })
-expect("Save the buffer first", function() agents.send(false) end)
+expect("Only file buffers can be sent", function() agents.send(false) end)
 local nofile = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_buf_set_name(nofile, "task://fields/nonfile")
 vim.api.nvim_win_set_buf(0, nofile)
-expect("Save the buffer first", function() agents.send(false) end)
+expect("Only file buffers can be sent", function() agents.send(false) end)
 source(nil, { "x" })
 vim.api.nvim_buf_set_name(0, vim.fn.tempname())
 expect("outside the current task's worktree", function() agents.send(false) end)
@@ -186,7 +187,7 @@ assert(agents.available(), "A live managed agent accepts context")
 
 -- review.
 reset(workspace, { channel = 7, exited = true })
-expect("Start the task's agent", agents.review)
+expect("Start the agent first", agents.review)
 reset(workspace, { channel = 7 })
 expect("active model", agents.review)
 core.jobs.w.model = "ollama/m"

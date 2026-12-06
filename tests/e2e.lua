@@ -66,7 +66,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   assert(#agents() == 0, "Writing tasks must not start pi")
   keys("<Esc><Space>aw")
   wait_for("Written tasks appear in Space a w before they start", [[
-    local lines = e2e.float_lines("Task Workspaces") or {}
+    local lines = e2e.float_lines("Tasks") or {}
     local text = table.concat(lines, "\n")
     if not text:find("0 of 3 agents running  ·  4 tasks", 1, true) then return false end
     for number = 1, 4 do
@@ -151,12 +151,12 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
 
   step("dashboard shows three live agents")
   keys("<C-\\><C-n><Space>aw")
-  wait_for("Space a w must open the dashboard", "return e2e.float_lines('Task Workspaces') ~= nil")
+  wait_for("Space a w must open the dashboard", "return e2e.float_lines('Tasks') ~= nil")
   lua([[
-    local text = table.concat(e2e.float_lines("Task Workspaces"), "\n")
+    local text = table.concat(e2e.float_lines("Tasks"), "\n")
     assert(text:find("3 of 3 agents running", 1, true), text)
     for number = 1, 3 do
-      assert(e2e.float_lines("Task Workspaces")[e2e.dashboard_row(number)]:find("working", 1, true), text)
+      assert(e2e.float_lines("Tasks")[e2e.dashboard_row(number)]:find("working", 1, true), text)
     end
   ]])
   keys("q")
@@ -167,7 +167,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   wait_for("The panel lists task 3", "return e2e.dashboard_row(3) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(3), 0 })")
   wait_for("The footer follows the selected running task", [[
-    local _, win = e2e.float_lines("Task Workspaces")
+    local _, win = e2e.float_lines("Tasks")
     return vim.inspect(vim.api.nvim_win_get_config(win).footer):find("x stop", 1, true) ~= nil
   ]])
   keys("<CR>")
@@ -177,7 +177,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   ]])
   keys("<C-\\><C-n><Space>aw")
   wait_for("Dashboard numbers its rows", [[
-    local lines, win = e2e.float_lines("Task Workspaces")
+    local lines, win = e2e.float_lines("Tasks")
     local row = e2e.dashboard_row(2)
     return row ~= nil and lines[row]:match("^ 2 ") ~= nil and win == vim.api.nvim_get_current_win()
   ]])
@@ -185,7 +185,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   wait_for("2 jumps into task 2's pi terminal", [[
     local core = require("taskbay.core")
     return core.current() == e2e.by_number(2) and vim.api.nvim_get_current_buf() == e2e.job(2).buf
-      and not e2e.float_lines("Task Workspaces")
+      and not e2e.float_lines("Tasks")
   ]])
   keys("<C-\\><C-n>")
 
@@ -294,7 +294,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   ]])
   keys("Go<CR>Also add a goodbye() alias.<Esc>:write<CR>")
   wait_for("Saving a started task points to restart", [[
-    return _G.e2e_messages[#_G.e2e_messages]:find("R restarts project/1-add-a-farewell-function", 1, true) ~= nil
+    return _G.e2e_messages[#_G.e2e_messages]:find("project/1-add-a-farewell-function: ", 1, true) ~= nil
   ]])
   vim.fn.writefile({ "work from the first conversation" }, worktree(1) .. "/kept-work.txt")
   local old_job = lua("return e2e.job(1).channel")
@@ -341,7 +341,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   wait_for("Task 2 must stop and release its slot while keeping the panel open", [[
     local core = require("taskbay.core")
     local workspace = e2e.by_number(2)
-    local lines = e2e.float_lines("Task Workspaces")
+    local lines = e2e.float_lines("Tasks")
     local row = e2e.dashboard_row(2)
     return e2e.job(2).exited and core.status(workspace) == "stopped" and e2e.live() == 2
       and not vim.uv.fs_stat(core.directory(workspace) .. "/owner.json")
@@ -362,7 +362,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   keys("<C-\\><C-n><Esc><Space>aw")
   wait_for("Dashboard flags task 4", [[
     local row = e2e.dashboard_row(4)
-    return row ~= nil and e2e.float_lines("Task Workspaces")[row]:find("no changes", 1, true) ~= nil
+    return row ~= nil and e2e.float_lines("Tasks")[row]:find("no changes", 1, true) ~= nil
   ]])
   wait_for("The panel lists task 4", "return e2e.dashboard_row(4) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(4), 0 })")
@@ -374,12 +374,12 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     return text:find("left the worktree unchanged", 1, true) ~= nil and text:find("\27[201~\r", 1, true) ~= nil
   ]])
   lua([[
-    assert(e2e.float_lines("Task Workspaces"), "c keeps the dashboard open")
+    assert(e2e.float_lines("Tasks"), "c keeps the dashboard open")
     vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(2), 0 })
   ]])
   keys("c")
   wait_for("c refuses a stopped agent", [[
-    return _G.e2e_messages[#_G.e2e_messages]:find("before continuing it", 1, true) ~= nil
+    return _G.e2e_messages[#_G.e2e_messages]:find("Start the agent first (p)", 1, true) ~= nil
   ]])
   keys("q")
 
@@ -442,7 +442,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   boot()
   keys("<Space>aw")
   wait_for("Dashboard lists the four saved workspaces", [[
-    local text = table.concat(e2e.float_lines("Task Workspaces") or {}, "\n")
+    local text = table.concat(e2e.float_lines("Tasks") or {}, "\n")
     return text:find("0 of 3 agents running", 1, true) ~= nil and text:find("4 tasks", 1, true) ~= nil
   ]])
   lua([[
@@ -510,7 +510,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   keys("<Esc><Space>aw")
   wait_for("The finished task is flagged in the dashboard, sorted last", [[
     local row3 = e2e.dashboard_row(3)
-    local finished = row3 ~= nil and e2e.float_lines("Task Workspaces")[row3]:find("finished", 1, true)
+    local finished = row3 ~= nil and e2e.float_lines("Tasks")[row3]:find("finished", 1, true)
     return finished ~= nil and row3 > math.max(e2e.dashboard_row(1) or 0, e2e.dashboard_row(2) or 0,
       e2e.dashboard_row(4) or 0)
   ]])

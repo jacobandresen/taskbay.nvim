@@ -43,7 +43,7 @@ local function show_help(lines)
   vim.bo[buf].bufhidden, vim.bo[buf].filetype, vim.bo[buf].modifiable = "wipe", "markdown", false
   local back = vim.api.nvim_get_current_win() -- the panel; closing the help returns to it
   local win = float(buf, 72, #lines, {
-    style = "minimal", border = "rounded", title = " Task Help ", title_pos = "center",
+    style = "minimal", border = "rounded", title = " Taskbay Keys ", title_pos = "center",
     footer = " q / ? close ", footer_pos = "center",
   })
   vim.wo[win].wrap, vim.wo[win].linebreak = true, true
@@ -77,29 +77,45 @@ local glyph = {
 
 local function icon(status) return glyph[status] or "\u{f059}" end
 
+-- The main tab names its checkout and branch.
+local function main_label(tab)
+  if tab ~= core.main_tab() then return end
+  local root = vim.fs.root(vim.fn.getcwd(-1, vim.api.nvim_tabpage_get_number(tab)), ".git")
+  local home = root and core.home(root)
+  local branch = home and core.branch(home)
+  return branch and ("\u{e725} " .. vim.fs.basename(home) .. " " .. branch)
+end
+
+-- Taskbay's tabs (the main tab and task tabs) carry a mark; any other tab is dim and named by its file.
 function M.tabline()
-  local parts = {}
-  for i, tab in ipairs(vim.api.nvim_list_tabpages()) do
+  local parts, current, tabs = {}, vim.api.nvim_get_current_tabpage(), vim.api.nvim_list_tabpages()
+  -- Titles share the width; only the current tab spells out its status (the icon carries it).
+  local budget = math.max(12, math.floor(vim.o.columns / #tabs) - 18)
+  for i, tab in ipairs(tabs) do
     local workspace = core.workspaces[vim.t[tab].taskbay_workspace or ""]
     local status = workspace and core.status(workspace)
     local title = workspace and vim.trim(core.clean(workspace.title or ""))
     local label = workspace
         and (icon(status) .. " "
           .. vim.fs.basename(workspace.repo) .. (workspace.source == "local" and "/" or "#") .. workspace.number
-          .. " " .. (title ~= "" and clip(title, 28) or ("task-" .. workspace.number)) .. "  " .. status)
-      or ("Tab " .. i)
+          .. " " .. (title ~= "" and clip(title, budget) or ("task-" .. workspace.number))
+          .. (tab == current and ("  " .. status) or ""))
+      or main_label(tab)
+    local hl = tab == current and "TabLineSel" or label and "TabLine" or "TaskbayTabOther"
+    local mark = label and ("%#TaskbayTabMark#\u{258e}%#" .. hl .. "#") or ""
+    local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_get_win(tab))), ":t")
+    label = label or ("Tab " .. i .. ": " .. (name ~= "" and name or "[No Name]"))
     local select = workspace and ("%%%d@v:lua.require'taskbay.ui'.tab_click@"):format(i) or ("%%%dT"):format(i)
-    parts[#parts + 1] = ("%s%s %s %s"):format(
-      tab == vim.api.nvim_get_current_tabpage() and "%#TabLineSel#" or "%#TabLine#",
-      select,
-      safe(label),
-      workspace and "%X" or "%T"
-    )
+    parts[#parts + 1] = ("%%#%s#%s%s %s %s"):format(hl, mark, select, safe(label), workspace and "%X" or "%T")
+    -- Too long, the line is cut from here on: tabs after the current one go first.
+    if tab == current then parts[#parts + 1] = "%<" end
   end
   return table.concat(parts) .. "%#TabLineFill#%="
 end
 
 function M.tabs()
+  vim.api.nvim_set_hl(0, "TaskbayTabMark", { link = "Special", default = true })
+  vim.api.nvim_set_hl(0, "TaskbayTabOther", { link = "Comment", default = true })
   vim.o.showtabline = 2
   vim.o.tabline = "%!v:lua.require'taskbay.ui'.tabline()"
 end
@@ -108,7 +124,7 @@ function M.statusline()
   local workspace = core.current()
   if not workspace then return "" end
   local job = core.jobs[workspace.id]
-  local model = job and job.model or (job and not job.exited and "pending" or nil)
+  local model = job and job.model -- left out until the agent reports it
   return safe(("\u{f085} %s %s | %s%s"):format(
     core.agent().title, tasks.label(workspace), core.status(workspace), model and (" | " .. model) or ""))
 end
@@ -135,23 +151,18 @@ function M.tab_click(number, _, button)
   if workspace then focus(workspace) end
 end
 
--- Common Git dir of the repository the panel is opened from; workspaces of other
--- repositories are scoped out of the task list. Nil outside any Git repository,
--- in which case every workspace is still shown.
-local function current_common()
-  local local_root = core.root()
-  local git_path = vim.fs.find(".git", { upward = true, path = local_root, limit = 1 })[1]
-  if not git_path then return nil end
-  local stat = vim.uv.fs_stat(git_path)
-  if stat and stat.type == "file" then -- a linked worktree's .git points at the main checkout
-    local gitdir = (vim.fn.readfile(git_path, "", 1)[1] or ""):gsub("^gitdir:%s*", ""):gsub("%s+$", "")
-    return core.real(gitdir:match("^(.*)/worktrees/[^/]+") or gitdir)
-  end
-  return core.real(git_path)
+-- The repository the panel shows, fixed when it opens: a task tab's own (also when its worktree is
+-- gone), else the root's. Whichever tab is current later, its rows stay this repository's.
+local scope = {}
+local function scope_here()
+  local current = core.current()
+  local root = current and (core.main_checkout(current.common) or current.task_root) or core.root()
+  scope = { common = current and current.common or core.common(root), root = root }
 end
 
 local function ordered()
-  local common = current_common()
+  -- Workspaces of other repositories than the panel's are scoped out (none outside Git).
+  local common = scope.common
   local items = vim.tbl_filter(function(w) return not common or w.common == common end, vim.tbl_values(core.workspaces))
   table.sort(items, function(a, b) return a.repo == b.repo and a.number < b.number or a.repo < b.repo end)
   return items
@@ -190,7 +201,7 @@ end
 local reported_problems
 local function load_pending()
   local ok, result = pcall(function()
-    local repo = core.repository(core.root(), "local")
+    local repo = core.repository(scope.root or core.root(), "local")
     local items, problems = tasks.list(repo, nil, math.huge) -- the panel pages
     return { repo = repo, items = items, problems = problems or {} }
   end)
@@ -206,7 +217,7 @@ end
 local function start_pending(entry) M.launch(entry.repo, entry.pending) end
 
 -- Dashboard paging: the panel shows one page of rows at a time.
-local page, page_count, visible_rows = 1, 1, {}
+local page, page_count, visible_rows, paged = 1, 1, {}, false
 
 -- When set, the next draw focuses this entry ("new:<number>" for a task that
 -- was just written); kept until a draw could actually land on the row.
@@ -228,26 +239,31 @@ local function row_keys(entry)
   local job = core.jobs[entry.id]
   if job and not job.exited then
     local cont = job.activity == "idle" and "c continue  " or ""
-    return "Enter agent  " .. cont .. "x stop  d diff  m finish"
+    return "Enter agent  " .. cont .. "x stop  d diff  m finish  X delete"
   end
-  return "Enter open  p resume  R restart  d diff  m finish"
+  return "Enter open  p resume  R restart  d diff  m finish  X delete"
 end
 
 local function set_footer()
   local tail = core.settings().remote_enabled and "n new  I import  S sync  ? help" or "n new  ? help"
   for _, win in ipairs(vim.fn.win_findbuf(dashboard)) do
     local keys = row_keys(dashboard_rows[vim.api.nvim_win_get_cursor(win)[1]])
-    local footer = " " .. keys .. (keys ~= "" and "  ·  " or "") .. tail .. " "
+    local function footer_of(k, t) return " " .. k .. (k ~= "" and "  ·  " or "") .. t .. " " end
+    -- In a narrow panel X delete goes first, then the general keys (? lists them all).
+    local width = vim.api.nvim_win_get_width(win) - 2
+    local footer = footer_of(keys, tail)
+    if vim.fn.strdisplaywidth(footer) > width then keys = keys:gsub("  X delete", "") footer = footer_of(keys, tail) end
+    if vim.fn.strdisplaywidth(footer) > width then footer = footer_of(keys, "? help") end
     vim.api.nvim_win_set_config(win, { footer = footer, footer_pos = "center" })
   end
 end
 
 local function help_lines()
   local lines = {
-    "# Task workspaces",
+    "# Tasks",
     "",
     "Enter / 1-9   go to task (starts new)    p / x   start / stop",
-    "c / R         continue / restart         m       commit and merge",
+    "c / R         continue / restart         m       finish (commit + merge)",
     "d             diff (Ctrl-g scope)        v / f   task text / fields",
     "X             delete task and worktree   n  new task  ·  r  refresh",
     "[ ]           pages                      q / ?   close",
@@ -312,12 +328,13 @@ local function draw()
   local function finished(e) return not e.pending and core.status(e) == "finished" end
   local sorted = vim.tbl_filter(function(e) return not finished(e) end, all)
   vim.list_extend(sorted, vim.tbl_filter(finished, all))
-  local page_size = math.max(5, vim.o.lines - 16)
+  local page_size = math.max(1, vim.o.lines - 10) -- the float's border, header and last line
   page_count = math.max(1, math.ceil(#sorted / page_size))
-  -- A revealed row brings its page into view.
-  for i, entry in ipairs(revealing and sorted or {}) do
+  -- The row under the cursor (or revealed) keeps its page in view, unless [ ] just turned the page.
+  for i, entry in ipairs(paged and {} or sorted) do
     if entry_id(entry) == current_id then page = math.ceil(i / page_size) end
   end
+  paged = false
   page = math.min(math.max(page, 1), page_count)
   visible_rows = vim.list_slice(sorted, (page - 1) * page_size + 1, page * page_size)
   local width = #wins > 0 and vim.api.nvim_win_get_width(wins[1]) or 100
@@ -337,6 +354,7 @@ local function draw()
     row("", "STATUS", "FILES", "TASK"),
   }
   dashboard_rows = {}
+  local glyph = (pcall(core.remote) and core.remote().glyph) or "\u{f09b}"
   local marks = {}
   local selected, under_cursor
   for index, entry in ipairs(visible_rows) do
@@ -345,17 +363,16 @@ local function draw()
     local done, total = entry.actions_done, entry.actions_total
     if new then done, total = new.actions.done, new.actions.total end
     local progress = (total or 0) > 0 and ("  %d/%d"):format(done, total) or ""
+    -- A task copied from an issue names it, and says when the issue is closed.
+    local meta = new and new.meta or {}
+    local issue = type(meta.origin) == "string" and meta.origin:match("#(%d+)$")
+    local link = issue and ("  " .. glyph .. " #" .. issue .. (tostring(meta.state):lower() == "closed" and " closed" or "")) or ""
     local num_text = "#" .. (new and new.number or entry.number)
-    local title_clip = math.max(8, width - 28 - #num_text - 1 - #progress)
-    local task_text = ("%s %s%s"):format(num_text, clip(new and new.title or entry.title, title_clip), progress)
+    local title_clip = math.max(8, width - 28 - #num_text - 1 - #progress - vim.fn.strdisplaywidth(link))
+    local task_text = ("%s %s%s%s"):format(num_text, clip(new and new.title or entry.title, title_clip), progress, link)
     local files_text = new and "-"
       or (entry.files ~= nil and tostring(entry.files) or (entry.refreshing and "..." or "?"))
-    lines[#lines + 1] = row(
-      index <= 9 and tostring(index) or "",
-      icon(status) .. " " .. status,
-      files_text,
-      task_text
-    )
+    lines[#lines + 1] = row(index <= 9 and tostring(index) or "", icon(status) .. " " .. status, files_text, task_text)
     local r = #lines
     marks[r] = {
       status = status,
@@ -376,7 +393,7 @@ local function draw()
   if #all == 0 then
     lines[#lines + 1] = vim.tbl_count(core.workspaces) > 0
         and "  No tasks in this repository (other repositories have workspaces)."
-      or "  No tasks yet. Press n to write one."
+      or ("  No tasks yet. Press n to write one" .. (core.settings().remote_enabled and ", or I to import an issue." or "."))
   end
   vim.bo[dashboard].modifiable = true
   vim.api.nvim_buf_set_lines(dashboard, 0, -1, false, lines)
@@ -422,7 +439,8 @@ local function initial_reveal(initial, origin_id)
   if origin_id:match("^local:") then return "new:" .. origin_id:match("#(%d+)$") end
 end
 
-function M.dashboard()
+-- reveal: the row to land on ("new:<number>" for a task just written); else the current task's.
+function M.dashboard(reveal)
   core.load()
   if panel_open() then
     vim.api.nvim_set_current_win(vim.fn.win_findbuf(dashboard)[1])
@@ -430,6 +448,7 @@ function M.dashboard()
   end
   -- A new panel may be for another repository: draw no stale rows before they are reloaded.
   pending = { items = {} }
+  scope_here()
   dashboard = vim.api.nvim_create_buf(false, true)
   vim.bo[dashboard].bufhidden = "wipe"
   vim.bo[dashboard].filetype = "taskbay"
@@ -442,7 +461,7 @@ function M.dashboard()
   local win = float(dashboard, 112, height, {
     style = "minimal",
     border = "rounded",
-    title = " \u{f07b} Task Workspaces ",
+    title = " \u{f07b} Tasks ",
     title_pos = "center",
     -- draw() replaces this with only the currently applicable keys.
     footer = "",
@@ -501,13 +520,12 @@ function M.dashboard()
       core.notify("Deleted " .. label, vim.log.levels.INFO)
     end)
   end
-  local function close() vim.cmd.close() end
   -- key = { handler, description }
   local maps = {
     ["<CR>"] = { function() go(selected()) end, "Go to Task" },
     p = { run(core.start, start_pending), "Start / Resume Agent" },
     R = { run(core.restart), "Restart in a New Conversation" },
-    m = { run(core.finish), "Finish: Commit, Merge, Mark Finished" },
+    m = { run(core.finish), "Finish (Commit + Merge)" },
     -- Stopping and continuing keep the panel open so the status change shows live.
     x = { run(core.stop, nil, true), "Stop Agent" },
     c = { run(core.continue, nil, true), "Continue" },
@@ -525,14 +543,14 @@ function M.dashboard()
     n = { popup(function() new_task(nil, nil, true) end), "New Task" },
     r = { function() refresh() end, "Refresh" },
     ["?"] = { function() show_help(help_lines()) end, "Help" },
-    q = { close, "Close" },
-    ["<Esc>"] = { close, "Close" },
+    q = { vim.cmd.close, "Close" },
+    ["<Esc>"] = { vim.cmd.close, "Close" },
     ["["] = { function()
-      page = page > 1 and page - 1 or page_count
+      page, paged = page > 1 and page - 1 or page_count, true
       draw()
     end },
     ["]"] = { function()
-      page = page < page_count and page + 1 or 1
+      page, paged = page < page_count and page + 1 or 1, true
       draw()
     end },
   }
@@ -548,8 +566,12 @@ function M.dashboard()
     maps.S = { popup(remote.sync_issues), "Sync All " .. tracker .. " Issues" }
   end
   -- The panel is read-only: keep edit keys from entering insert mode or raising E21.
-  for _, key in ipairs({ "i", "a", "A", "o", "O", "s", "S" }) do
+  for _, key in ipairs({ "i", "a", "A", "o", "O", "s" }) do
     vim.keymap.set("n", key, "<Nop>", { buffer = dashboard })
+  end
+  -- Tracker keys explain how to turn the integration on (mapped below while it is on).
+  for _, key in ipairs({ "I", "S", "e" }) do
+    vim.keymap.set("n", key, core.require_remote, { buffer = dashboard })
   end
   for key, map in pairs(maps) do
     vim.keymap.set("n", key, map[1], { buffer = dashboard, nowait = true, desc = map[2] })
@@ -564,7 +586,8 @@ function M.dashboard()
       set_footer()
     end,
   })
-  if not reveal_id then reveal_id = initial_reveal(initial, origin_id) end
+  -- A command passes its options table: only a string names a row.
+  reveal_id = type(reveal) == "string" and reveal or initial_reveal(initial, origin_id)
   refresh(initial)
 end
 
@@ -580,13 +603,12 @@ function M.launch(repo, issue)
     assert(sha, "HEAD does not resolve to a commit")
     local workspace = core.prepare(repo, issue, "HEAD", true, sha)
     core.open(workspace)
-    if core.live() < core.settings().max_agents then
-      core.start(workspace)
-    else
-      core.notify(
-        "Prepared " .. tasks.label(workspace) .. "; start it with p in " .. core.key("panel") .. " when a slot is free",
-        vim.log.levels.INFO
-      )
+    -- Another launch may take the last slot while this one waits on Git: then it stays prepared.
+    local started, problem = core.live() < core.settings().max_agents and pcall(core.start, workspace)
+    if problem and not tostring(problem):find("Agent limit reached", 1, true) then error(problem, 0) end
+    if not started then
+      core.notify("Prepared " .. tasks.label(workspace) .. "; start it with p in " .. core.key("panel")
+        .. " when a slot is free", vim.log.levels.INFO)
     end
     core.refresh(workspace)
     core.changed()
@@ -596,15 +618,16 @@ end
 -- A written task becomes selectable in the workspace panel immediately: the
 -- panel's pending rows are reloaded and redrawn, focused on the new task.
 function M.task_created(target)
+  if not panel_open() then return end -- a panel opened later lands on its own row
   reveal_id = "new:" .. target.number
-  if panel_open() then reload() end
+  reload()
 end
 
 -- from_panel reopens the panel on the new task after :write.
 function new_task(title, root, from_panel)
   core.task(function()
     local repo = core.repository(root or core.root(), "local")
-    if not title then return require("taskbay.editor").compose(repo, from_panel and M.dashboard or nil) end
+    if not title then return require("taskbay.editor").compose(repo, from_panel and function(target) M.dashboard("new:" .. target.number) end or nil) end
     local target = tasks.create(repo, title)
     require("taskbay.editor").open(target)
     M.task_created(target)
@@ -624,22 +647,24 @@ function M.install()
   end)
 end
 
--- Runtime switch for the issue tracker integration (Space a G / :TaskbayRemote); open
--- panels are closed so the next open rebuilds their keys and footers.
+-- Runtime switch for the issue tracker integration (Space a G / :TaskbayRemote); an open panel
+-- reopens with the new keys and footer.
 function M.toggle_remote()
   vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = not core.settings().remote_enabled })
-  local state = core.settings().remote_enabled and "enabled" or "disabled"
-  core.notify("Taskbay " .. core.remote().title .. " integration " .. state, vim.log.levels.INFO)
-  for _, win in ipairs(dashboard and vim.fn.win_findbuf(dashboard) or {}) do
-    vim.api.nvim_win_close(win, true)
-  end
+  local on = core.settings().remote_enabled
+  core.notify(core.remote().title .. " integration " .. (on
+    and ("enabled for this session (remote_enabled = true keeps it); in " .. core.key("panel") .. ": I import, S sync")
+    or "disabled"), vim.log.levels.INFO)
+  local open = dashboard and vim.fn.win_findbuf(dashboard) or {}
+  for _, win in ipairs(open) do vim.api.nvim_win_close(win, true) end
+  if #open > 0 then vim.schedule(M.dashboard) end
 end
 
 -- Keys that work in standby and once set up.
 local function entry_maps()
   local keys = core.settings().keys
   return {
-    { keys.panel, M.dashboard, "Task Workspaces" },
+    { keys.panel, M.dashboard, "Tasks" },
     { keys.new, function() new_task() end, "New Task" },
     { keys.agent, function() require("taskbay.terminal").toggle(true) end, "Agent: Start / Focus / Hide" },
     { keys.remote, M.toggle_remote, "Toggle the Issue Tracker" },
@@ -650,14 +675,19 @@ end
 local function commands()
   local function arg(opts) return opts.args ~= "" and opts.args or nil end
   return {
-    Taskbay = { M.dashboard, { desc = "Task workspace panel" } },
+    Taskbay = { M.dashboard, { desc = "The task panel" } },
     TaskbayNew = { function(opts) new_task(arg(opts)) end, { nargs = "*", desc = "Create a local Markdown task" } },
     TaskbayRemote = { M.toggle_remote, { desc = "Enable / disable the issue tracker integration" } },
     TaskbayImport = { function(opts) remote.import_task(arg(opts), opts.bang) end,
       { nargs = "?", bang = true, desc = "Copy a remote issue into a local task (! enables integration)" } },
     TaskbaySync = { function(opts) remote.sync_issues(nil, { enable = opts.bang, state = arg(opts) }) end,
       { nargs = "?", bang = true, desc = "Sync remote issues into local tasks (! enables integration)" } },
-    TaskbayExport = { function() remote.export_task() end,
+    TaskbayExport = { function()
+      -- From the panel: the task under the cursor.
+      local entry = dashboard == vim.api.nvim_get_current_buf() and dashboard_rows[vim.api.nvim_win_get_cursor(0)[1]]
+      remote.export_task(entry and entry.pending and tasks.local_target(entry.repo, entry.pending.number,
+        entry.pending.task_file) or nil)
+    end,
       { desc = "Copy a local task to a new remote issue after confirmation" } },
     TaskbayReload = { function()
       local info = vim.b.taskbay_task
@@ -675,7 +705,7 @@ function M.standby()
   local function start(quiet)
     local root, problem = core.scope()
     if not root then
-      if not quiet then core.notify(core.fit(problem)) end
+      if not quiet then core.notify(core.fit(problem), vim.log.levels.WARN) end
       return false
     end
     vim.api.nvim_del_augroup_by_id(group)
@@ -711,6 +741,7 @@ local switch_timer, switch_error, owned_maps = nil, nil, {}
 function M.setup()
   core.setup()
   core.load()
+  M.tabs() -- the main tab is Taskbay's from the start
   -- Context-bound keys exist (and are listed by which-key) only while they work:
   -- task keys need a task in the current tab or buffer, sending needs a live agent.
   -- Jobs and buffers change outside this module, so a light poll plus BufEnter

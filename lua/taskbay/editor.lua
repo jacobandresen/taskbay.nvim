@@ -84,7 +84,22 @@ local function follow_rename(buf, target)
 end
 
 local function attach_local_autosave(buf, target)
-  local group = vim.api.nvim_create_augroup("taskbay_task_" .. buf, { clear = true })
+  local group = core.buffer_group("taskbay_task_", buf)
+  -- Renamed elsewhere meanwhile (another editor, a sync): write to the task's current file rather
+  -- than make a second file with its number, which would block creating tasks.
+  vim.api.nvim_create_autocmd("BufWritePre", {
+    group = group,
+    buffer = buf,
+    callback = function()
+      local name = vim.api.nvim_buf_get_name(buf)
+      local ok, path = pcall(tasks.file, target)
+      if vim.uv.fs_lstat(name) or not ok or path == name then return end
+      target.task_file = vim.fs.basename(path)
+      M.retarget(buf, { task_file = target.task_file })
+      vim.api.nvim_buf_call(buf, function() vim.cmd("silent keepalt file " .. vim.fn.fnameescape(path)) end)
+      core.notify("The task file was renamed to " .. target.task_file .. " meanwhile; saved there", vim.log.levels.WARN)
+    end,
+  })
   vim.api.nvim_create_autocmd("BufWritePost", {
     group = group,
     buffer = buf,
@@ -98,25 +113,16 @@ local function attach_local_autosave(buf, target)
         refresh(target, current.title, current.body)
         fields.decorate(buf, target)
         for _, workspace in ipairs(core.workspaces_of(target)) do
-          if workspace.started then
+          -- Only when the agent's copy is stale: a save without changes says nothing.
+          if workspace.started and workspace.task_sha ~= core.task_hash(current) then
             local job = core.jobs[workspace.id]
-            local running = job and not job.exited
-            local hint = running and "; the running agent keeps the old text until then." or "; p resumes and sends it."
-            core.notify(
-              "Task updated. In " .. core.key("panel") .. ", R restarts "
-                .. tasks.label(workspace) .. " with it" .. hint,
-              vim.log.levels.INFO
-            )
+            core.notify(tasks.label(workspace) .. ": " .. (job and not job.exited
+              and "the agent still has the old text; R in " .. core.key("panel") .. " restarts with it"
+              or "p in " .. core.key("panel") .. " resumes with the new text"), vim.log.levels.INFO)
           end
         end
       end)
     end,
-  })
-  vim.api.nvim_create_autocmd("BufWipeout", {
-    group = group,
-    buffer = buf,
-    once = true,
-    callback = function() vim.api.nvim_del_augroup_by_id(group) end,
   })
 end
 
@@ -170,6 +176,7 @@ function M.open(target, reload)
     vim.bo[buf].autoread = true
     vim.api.nvim_buf_call(buf, function() vim.cmd("checktime") end)
     -- Stay in the task's own tab even when the file is still shown where it was written.
+    core.code_window() -- from the agent: its code window, not a third column
     local tab = vim.api.nvim_get_current_tabpage()
     local windows = vim.tbl_filter(function(win) return vim.api.nvim_win_get_tabpage(win) == tab end,
       vim.fn.win_findbuf(buf))
@@ -186,10 +193,14 @@ function M.open(target, reload)
     core.winbar(buf, local_task
         and (" \u{f0f6} Task  ·  :write save  ·  Tab fields  ·  " .. core.key("revise")
           .. " revise  ·  " .. core.key("panel") .. " panel ")
-      or (" " .. driver.glyph .. " " .. driver.title .. " draft  ·  :write save  ·  Tab fields  ·  "
+      or (" " .. driver.glyph .. " " .. driver.title .. " draft #" .. target.number .. "  ·  :write save  ·  Tab fields  ·  "
         .. core.key("publish") .. " publish  ·  " .. core.key("revise") .. " revise "))
     if local_task then
       attach_local_autosave(buf, target)
+      vim.keymap.set("n", core.settings().keys.publish, function()
+        core.notify("Local tasks save with :write; e in " .. core.key("panel") .. " exports one as a new issue",
+          vim.log.levels.INFO)
+      end, { buffer = buf, desc = "Publish (Drafts Only)" })
     else
       vim.keymap.set("n", core.settings().keys.publish, function() M.publish(buf) end,
         { buffer = buf, desc = "Publish Issue Draft (Confirm)" })
@@ -274,6 +285,8 @@ function M.publish(buf)
         "Draft changed during confirmation; review it and publish again")
       local function record()
         info.title, info.body = title, body
+        -- Fields saved while the update ran are newer than the ones sent: they stay for the next publish.
+        if contents(baseline) ~= fields_saved then info.fields = core.read_json(baseline).fields end
         core.write(baseline, vim.json.encode(info))
         if vim.api.nvim_buf_is_valid(buf) then vim.b[buf].taskbay_task = info end
       end
@@ -310,7 +323,7 @@ function M.agent(buf)
         or ("Start this task from " .. core.key("panel") .. " first"), 0)
     end
     local job = core.jobs[workspace.id]
-    assert(job and not job.exited, "Start this task's agent with " .. core.key("agent") .. " first")
+    assert(job and not job.exited, "Start the agent first (" .. core.key("agent") .. ")")
     local request = core.input("How should the agent revise this task? ", "")
     if not request or vim.trim(request) == "" then
       return core.notify("No revision request entered; nothing was sent to the agent", vim.log.levels.WARN)
@@ -360,7 +373,8 @@ function M.compose(repo, on_created)
         M.open(target)
         core.notify("Created " .. tasks.label(target), vim.log.levels.INFO)
         require("taskbay.ui").task_created(target)
-        if on_created then on_created(target) end
+        -- After the write: Neovim puts back the window BufWriteCmd started in once it returns.
+        if on_created then vim.schedule(function() on_created(target) end) end
       end)
     end,
   })

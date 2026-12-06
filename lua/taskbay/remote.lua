@@ -73,7 +73,7 @@ function M.import_picker(repository, query, limit, opts)
     for _, issue in ipairs(items) do
       local labels = issue.labels or {}
       local dup = imported[tasks.identity(issue_target(repo, issue.number))]
-      issue.text = remote.glyph .. " " .. ("%d %s"):format(issue.number, core.clean(issue.title))
+      issue.text = remote.glyph .. " " .. (dup and "\u{2713} " or "") .. ("%d %s"):format(issue.number, core.clean(issue.title))
         .. (#labels > 0 and ("  [" .. table.concat(labels, ", ") .. "]") or "")
         .. (issue.state == "closed" and "  (closed)" or "")
         .. (dup and ("  (imported #" .. table.concat(dup, ", #") .. ")") or "")
@@ -86,6 +86,8 @@ function M.import_picker(repository, query, limit, opts)
       picker:close()
       require("taskbay.editor").open(issue_target(repo, issue.number, repo.root))
     end
+    -- The picker again, with another limit or filter.
+    local function reopen(l, o) return function(picker) picker:close() M.import_picker(repo, query, l, o) end end
     local function show_issue(ctx, issue)
       ctx.preview:set_lines(preview_lines(issue))
       ctx.preview:highlight({ ft = "markdown" })
@@ -122,9 +124,10 @@ function M.import_picker(repository, query, limit, opts)
         end, 120)
       end,
       layout = core.picker_layout(vim.o.columns < 100 and 0.45 or 0.4, 0.85,
-        (" Enter import  Tab select  C-o view  C-s search  %s  %s  C-l more "):format(
+        (" Enter import  Tab select  C-o view  C-s search  %s  %s%s "):format(
           opts.assignee and "C-a everyone" or "C-a mine",
-          opts.state == "all" and "C-t open" or "C-t all"
+          opts.state == "all" and "C-t open" or "C-t all",
+          #items >= limit and "  C-l more" or "" -- only when the list may go on
         )),
       confirm = function(picker)
         local selected = picker:selected({ fallback = true })
@@ -136,27 +139,17 @@ function M.import_picker(repository, query, limit, opts)
         view_issue = open_issue,
         server_search = function(picker)
           picker:close()
-          core.task(function()
-            local search = core.input(remote.title .. " issue search: ", query or "")
-            if search then M.import_picker(repo, search, limit, opts) end
+          -- Once the picker has left Insert mode, or the first keys typed go to it.
+          vim.schedule(function()
+            core.task(function()
+              local search = core.input(remote.title .. " issue search: ", query or "")
+              if search then M.import_picker(repo, search, limit, opts) end
+            end)
           end)
         end,
-        toggle_mine = function(picker)
-          picker:close()
-          M.import_picker(repo, query, limit, {
-            assignee = not opts.assignee and "@me" or nil, state = opts.state,
-          })
-        end,
-        toggle_state = function(picker)
-          picker:close()
-          M.import_picker(repo, query, limit, {
-            assignee = opts.assignee, state = opts.state ~= "all" and "all" or nil,
-          })
-        end,
-        more_issues = function(picker)
-          picker:close()
-          M.import_picker(repo, query, limit + 50, opts)
-        end,
+        toggle_mine = reopen(limit, { assignee = not opts.assignee and "@me" or nil, state = opts.state }),
+        toggle_state = reopen(limit, { assignee = opts.assignee, state = opts.state ~= "all" and "all" or nil }),
+        more_issues = reopen(limit + 50, opts),
       },
       win = {
         preview = { wo = { wrap = true, linebreak = true } },
@@ -265,14 +258,16 @@ local function import_now(repo, items)
       issue = item._detail or tasks.get(issue_target(repo, item.number, root)),
     }
   end
+  local title = tasks.driver(repo).title
   local what = #fetched == 1
-      and ("%s issue #%d in %s?"):format(tasks.driver(repo).title, fetched[1].number, repo.repo)
-    or (#fetched .. " issues in " .. repo.repo .. "?")
+      and ("%s#%d into local tasks?\n\n#%d %s"):format(repo.repo, fetched[1].number, fetched[1].number,
+        core.clean(fetched[1].issue.title))
+    or ("%d %s issues from %s into local tasks?"):format(#fetched, title, repo.repo)
   local skipped_note = #skipped > 0 and ("\n\nSkipping already imported: " .. table.concat(vim.tbl_map(function(entry)
     return ("#%d (local #%s)"):format(entry.number, table.concat(entry.local_ids, ", #"))
   end, skipped), ", ")) or ""
-  local destination = vim.fn.fnamemodify(local_repo.root, ":~") .. "/.tasks/?"
-  if core.choose({ "Cancel", "Import as local task" }, "Copy " .. what .. " into " .. destination .. skipped_note)
+  local destination = "\n\u{2192} " .. vim.fn.fnamemodify(local_repo.root, ":~") .. "/.tasks/"
+  if core.choose({ "Cancel", "Import as local task" }, "Import " .. what .. destination .. skipped_note)
     ~= "Import as local task" then return end
   local last
   for _, entry in ipairs(fetched) do
@@ -280,8 +275,8 @@ local function import_now(repo, items)
   end
   if last then require("taskbay.editor").open(last) end
   core.changed()
-  core.notify(("Imported %d issue(s) as local tasks; original issue data is in each task's metadata")
-    :format(#fetched), vim.log.levels.INFO)
+  core.notify(#fetched == 1 and ("Imported %s #%d as local task #%d"):format(title, fetched[1].number, last.number)
+    or ("Imported %d %s issues as local tasks"):format(#fetched, title), vim.log.levels.INFO)
 end
 
 local function reload_synced_buffer(old_path, target)
@@ -356,12 +351,13 @@ function M.sync_issues(repository, opts)
     local local_repo = core.repository(repo.root, "local")
     local imported = imported_map(local_repo.root)
     local fresh, existing = unique_items(repo, items, imported)
-    local destination = vim.fn.fnamemodify(local_repo.root, ":~") .. "/.tasks/?"
     local total = #fresh + #existing
-    local prompt = ("Sync %d %s %s into %s\n\n%d new to import, %d existing to check for updates."):format(
-      total, remote.title, total == 1 and "issue" or "issues", destination, #fresh, #existing)
+    local prompt = ("Sync %d %s %s into local tasks?\n\n%d new, %d to check \u{00b7} into %s/.tasks/"):format(
+      total, remote.title, total == 1 and "issue" or "issues", #fresh, #existing,
+      vim.fn.fnamemodify(local_repo.root, ":~"))
     if core.choose({ "Cancel", "Sync issues" }, prompt) ~= "Sync issues" then return end
-    local created_count, updated_count, unchanged_count, conflict_count = 0, 0, 0, 0
+    core.notify(("Syncing %d %s %s..."):format(total, remote.title, total == 1 and "issue" or "issues"), vim.log.levels.INFO)
+    local created_count, updated_count, unchanged_count, conflicts = 0, 0, 0, {}
     local failures, seen = {}, {}
     for _, item in ipairs(items) do
       if not seen[item.number] then
@@ -376,10 +372,12 @@ function M.sync_issues(repository, opts)
             return
           end
           local updated, conflict = sync_existing(local_repo, imported[origin][1], origin, issue)
-          if conflict then conflict_count = conflict_count + 1 end
-          if updated then
+          -- Each issue counts once: one with kept local edits is named, whatever else updated.
+          if conflict then
+            conflicts[#conflicts + 1] = "#" .. item.number
+          elseif updated then
             updated_count = updated_count + 1
-          elseif not conflict then
+          else
             unchanged_count = unchanged_count + 1
           end
         end)
@@ -390,11 +388,11 @@ function M.sync_issues(repository, opts)
     if #failures > 0 then
       core.notify(("Could not sync %d %s issue(s):\n%s"):format(#failures, remote.title, table.concat(failures, "\n")))
     end
-    if created_count == 0 and updated_count == 0 and conflict_count == 0 then
+    if created_count == 0 and updated_count == 0 and #conflicts == 0 then
       core.notify(("All %d %s issues are already in sync"):format(unchanged_count, remote.title), vim.log.levels.INFO)
       return
     end
-    local extra = conflict_count > 0 and (", %d kept local edits"):format(conflict_count) or ""
+    local extra = #conflicts > 0 and ("; kept local edits in " .. table.concat(conflicts, ", ")) or ""
     core.notify(("Synced %s issues: %d imported, %d updated, %d unchanged%s")
       :format(remote.title, created_count, updated_count, unchanged_count, extra), vim.log.levels.INFO)
   end)
@@ -453,8 +451,11 @@ function M.export_task(target)
     if buf >= 0 and vim.api.nvim_buf_is_loaded(buf) then require("taskbay.editor").save(buf) end
     local task = tasks.get(target)
     local action = "Create " .. core.remote().title .. " issue"
+    -- A task imported from (or exported to) an issue already has one: say so before a second.
+    local origin = tasks.get_meta(target).origin
     if core.choose({ "Cancel", action },
-      "Publish " .. tasks.label(target) .. " as a NEW issue in " .. repo.host .. "/" .. repo.repo .. "?")
+      "Publish " .. tasks.label(target) .. " as a NEW issue in " .. repo.host .. "/" .. repo.repo .. "?"
+        .. (origin and ("\n\nIt is already linked to " .. origin .. "; S syncs it. This creates ANOTHER issue.") or ""))
       ~= action then return end
     local current_task = tasks.get(target)
     assert(current_task.title == task.title and current_task.body == task.body
@@ -472,7 +473,7 @@ function M.export_task(target)
       meta.synced_fields = { labels = {}, assignees = {}, state = "open" }
       tasks.set_meta(target, meta)
     end)
-    core.notify("Created " .. tasks.label(created) .. ": " .. created.url
+    core.notify("Created " .. repo.repo .. "#" .. created.number .. ": " .. created.url
       .. (linked and "" or " (the local task is gone, so it was not linked)"), vim.log.levels.INFO)
   end)
 end

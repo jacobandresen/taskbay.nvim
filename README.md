@@ -13,7 +13,7 @@ open one of its files.
 ![taskbay demo: create tasks, run two agents, inspect a diff, and merge a task](demo/taskbay.gif)
 
 Agents are prompted to stay task-scoped, update checklists, run tests, and ask
-before committing, merging, pushing, publishing, installing dependencies or
+before committing, merging, pushing, closing issues, installing dependencies or
 removing worktrees. **Worktrees are not sandboxes:** agents run with your permissions.
 
 ## ⚓ Install
@@ -38,11 +38,11 @@ lazy.nvim runs `build.lua`; with other managers, run `:TaskbaySetup` once.
 | `Enter`            | Launch from `HEAD` in a separate worktree and tab |
 | `d` · `c` · `R`    | Inspect diff · continue · restart with current task |
 | `m`                | Commit and merge into your checkout (confirmed) |
-| `Space a p` / `F6` | Start, focus, show or hide the current tab's agent |
+| `Space a p` / `F6` | Start, show or hide the tab's agent (`Space a p` focuses it); outside task tabs it runs in the main checkout |
 
 Up to `max_agents` agents (3) run at once. Extra tasks are prepared; press `p`
 in the panel when a slot is free.
-`Space a G` turns on GitHub: import or sync all issues (`I` / `S`) as local
+`Space a G` turns on GitHub: import picked issues or sync all (`I` / `S`) as local
 tasks without duplicates, and publish tasks as issues (`e`).
 Everything else is in `:help taskbay`.
 
@@ -54,6 +54,7 @@ opts = {
   agent = "pi",            -- lua/taskbay/agents/<name>.lua
   remote = "github",       -- lua/taskbay/remotes/<name>.lua
   remote_enabled = false,
+  startup_agent = true,    -- show the main tab's agent at startup
   keys = {},               -- e.g. { panel = "<leader>tw" }; hints follow
   pi = { cmd = "pi", args = {}, provider = nil, model = nil },
 }

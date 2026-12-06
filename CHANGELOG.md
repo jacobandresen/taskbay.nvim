@@ -4,6 +4,49 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-06
+
+A main tab for the main checkout, a startup agent, marked Taskbay tabs, and fixes for data loss and races ([#66](https://github.com/jacobandresen/taskbay.nvim/issues/66)).
+
+### Added
+
+- A main tab for the main checkout always exists beside task tabs; closed, it opens again first. Its agent works in the main checkout (or in your own worktree opened there); its winbar names only the agent.
+- At startup in a Git repository the main tab shows its agent beside your file (`startup_agent = false` turns this off); not in a Neovim started from a Neovim terminal, nor for a commit message Git hands over.
+- The tabline (now always shown) marks Taskbay's tabs, and the main tab names its checkout and branch; any other tab is dim and named by its file.
+
+### Changed
+
+- Finishing a task reloads the main checkout's buffers of the merged files; unsaved edits are kept, and an open file the merge removed is reported.
+- `:q` in the last window beside an agent closes the agent too, so Neovim (or the tab) closes as usual.
+- A file opened over an agent goes to the window already showing it, else the window used before the agent.
+- The tabline shares its width between tabs and keeps the current one visible; only the current tab spells out its status. New task tabs open at the end.
+- The panel is called "Tasks"; its footer lists `X delete` and fits narrow panels; it shows more rows per page and reopens after the tracker is turned on or off. Saving a task written from it returns to it.
+- Messages: errors no longer start with the plugin's file and line; cancelling Finish says nothing; saving a started task speaks only when the agent's copy is stale; the diff picker says "changes since base" and "No changes in <task> yet"; the statusline leaves the model out until it is known.
+- Tracker: the import and sync confirmations name what they do first ("Import team/repo#2 into local tasks?"); sync names the issues whose local edits it kept and counts each issue once; the import picker marks imported issues before the title and offers `C-l more` only when there may be more; turning the integration on says it lasts for the session and names `I` and `S`; a draft's winbar names its issue; panel rows of tasks copied from an issue show its number and whether it is closed; `:TaskbayExport` in the panel exports the task under the cursor; sync says when it starts. Winbars too long for their window keep their start.
+- The agent's winbar is short ("Pi repo/1"); the diff picker's list is wider in narrow terminals; `Space a v` from the agent opens the task in the code window, not a third column.
+
+### Fixed
+
+- A finished task was forgotten after restarting Neovim (also for tasks finished with 0.2.2).
+- A second Neovim on the same state directory erased the session the first recorded, so the next start began a new conversation.
+- Quitting or stopping while a start waited on Git still started the agent.
+- A restart told the new conversation about an old worktree move.
+- An agent that exited before reporting blocked `p`; the task now counts as not started.
+- A launch that lost the last agent slot while waiting reported an error instead of staying prepared.
+- Finishing could fail after its merge on a dangling symlink.
+- Worktrees with relative `gitdir` paths, reftable repositories and bare repositories confused the main tab and its agent.
+- A new task with an empty title explains what to write.
+- The open panel showed the rows of whichever repository's tab was current, and from a tab whose worktree was gone every repository's tasks; it now keeps the repository it was opened for.
+- A redraw (a resize, a status change) could move the panel's cursor to another task; a task written while the panel was closed took over the next panel's cursor.
+- A restart that failed to start lost the pending task update for the conversation it kept.
+- Fields saved while a publish ran were lost; they now stay for the next publish.
+- Saving a task whose file was renamed elsewhere (another editor, a sync) made a second file with its number, which blocked creating tasks; it now saves to the current file.
+- A task file cut short by a failed write was left behind, holding its number.
+- Exporting a task already linked to an issue created a duplicate without a word; it now warns first.
+- The import picker's `C-s` search lost the first characters typed.
+- `Space a P` in a local task typed "P" into it; it now explains how local tasks are saved and exported.
+- `I`, `S` or `e` in the panel with the integration off raised E21; they now say how to turn it on.
+
 ## [0.2.2] - 2026-12-06
 
 One window per agent, files opened beside it, and hardening of sync, the panel and per-task actions ([#64](https://github.com/jacobandresen/taskbay.nvim/issues/64)).
@@ -217,6 +260,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.2.3]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.11...v0.2.0

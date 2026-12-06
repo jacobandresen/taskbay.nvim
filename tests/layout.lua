@@ -272,8 +272,10 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
     end
     local picker = Snacks.picker.get()[1]
     picker.opts.actions.server_search(picker)
-    assert(coroutine.resume(search_thread, "needle"))
   ]])
+  -- The prompt opens once the picker has closed (scheduled).
+  assert(poll(3000, function() return lua("return _G.search_thread ~= nil") end), "The search prompt must open")
+  lua([[assert(coroutine.resume(search_thread, "needle"))]])
   assert(
     poll(3000, function() return lua("return Snacks.picker.get()[1] ~= nil") end),
     "Server search must keep its original repository across asynchronous input"
@@ -418,6 +420,10 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
   assert(poll(3000, function() return rpc("nvim_get_mode").mode == "i" end),
     "A blank task must be ready for typing its title")
   rpc("nvim_input", "My self-written task<CR><CR>My own instructions.<Esc>:write<CR>")
+  -- The panel the task was written from comes back, focused, on the new task.
+  assert(poll(3000, function() return lua("return vim.bo.filetype == 'taskbay'") end),
+    "Saving a task written from the panel brings the panel back")
+  rpc("nvim_input", "q")
   assert(poll(3000, function()
     return lua("return vim.b.taskbay_task ~= nil and vim.b.taskbay_task.target.source == 'local'")
   end), "A user must be able to type and save a new task using normal editor keys")

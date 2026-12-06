@@ -138,7 +138,7 @@ T.case("local edits, confirmed publication, conflicts, reload and agent routing"
   local count = #edits
   assert(count == 2, "Requesting agent revisions must not edit the live issue")
   core.jobs[target.id].exited = true
-  expect_message(function() editor.agent(buf) end, "Start this task's agent")
+  expect_message(function() editor.agent(buf) end, "Start the agent first")
   vim.api.nvim_chan_send = send
 
   core.run = run

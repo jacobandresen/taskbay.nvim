@@ -52,7 +52,8 @@ H.run("taskbay harness: invariants, layouts, repositories, diff and fields drive
   lua("vim.cmd.tabnew()")
   lua("vim.cmd.tabprevious()")
   H.layout("single_tab")
-  assert(lua("return #vim.api.nvim_list_tabpages()") == 1, "single_tab leaves one tab")
+  assert(lua("return #vim.api.nvim_list_tabpages() == (require('taskbay.core').current() and 2 or 1)"),
+    "single_tab leaves one tab, and the main tab beside a task tab")
   fails(function() H.layout("nonsense") end, "Unknown layout nonsense")
   lua("vim.cmd('botright vsplit | enew')")
 

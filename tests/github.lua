@@ -33,7 +33,7 @@ local function confirm(filter, choice)
 end
 local function panel()
   keys("<Esc><Space>aw")
-  wait_for("Space a w opens the panel", "return e2e.float_lines('Task Workspaces') ~= nil")
+  wait_for("Space a w opens the panel", "return e2e.float_lines('Tasks') ~= nil")
 end
 
 H.run("taskbay github: enabled, browsed, viewed, edited fields, published, imported, exported, disabled", function()
@@ -41,13 +41,14 @@ H.run("taskbay github: enabled, browsed, viewed, edited fields, published, impor
 
   step("GitHub is off by default")
   panel()
-  lua([[assert(vim.fn.maparg("I", "n") == "" and vim.fn.maparg("e", "n") == "", "No GitHub keys while it is off")]])
+  keys("I") -- explains instead of acting
+  wait_for("I explains that GitHub is off", message("GitHub integration is disabled"))
   keys("q:TaskbayImport<CR>")
   wait_for("Import explains that GitHub is off", message("GitHub integration is disabled"))
 
   step("Space a G turns it on; I lists the open issues")
   keys("<Esc><Space>aG")
-  wait_for("Space a G enables GitHub", message("Taskbay GitHub integration enabled"))
+  wait_for("Space a G enables GitHub", message("GitHub integration enabled for this session"))
   panel()
   keys("I")
   wait_for("I lists the repository's open issues", [[
@@ -108,7 +109,7 @@ H.run("taskbay github: enabled, browsed, viewed, edited fields, published, impor
   wait_for("Only the open issue is left", "local p = Snacks.picker.get()[1]; return p ~= nil and p:count() == 1", 15000)
   keys("<CR>")
   confirm("Import", "Import as local task")
-  wait_for("The issue is imported", message("Imported 1 issue(s) as local tasks"), 15000)
+  wait_for("The issue is imported", message("as local task #"), 15000)
   local files = vim.fn.readdir(H.repo .. "/.tasks")
   table.sort(files)
   assert(vim.deep_equal(files, { "001-add-dark-mode.md", "001.json" }), vim.inspect(files))
@@ -158,8 +159,9 @@ H.run("taskbay github: enabled, browsed, viewed, edited fields, published, impor
 
   step("Space a G turns it off again")
   keys("<Esc><Space>aG")
-  wait_for("Space a G disables GitHub", message("Taskbay GitHub integration disabled"))
+  wait_for("Space a G disables GitHub", message("GitHub integration disabled"))
   panel()
-  lua([[assert(vim.fn.maparg("I", "n") == "", "No GitHub keys once it is off")]])
+  keys("I") -- explains again instead of importing
+  wait_for("I explains once GitHub is off", message("GitHub integration is disabled"))
   assert(sh({ "git", "status", "--porcelain" }) == "?? .tasks/", "The main checkout only gains the task store")
 end)

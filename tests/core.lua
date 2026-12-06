@@ -398,7 +398,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
     p.opts.actions.issue_scope(p)
     assert(vim.wait(5000, function()
       local q = Snacks.picker.get()[1]
-      return (q and q.opts.title:find("issue changes", 1, true)) or messages[#messages]:find("No issue changes", 1, true)
+      return (q and q.opts.title:find("changes since base", 1, true)) or messages[#messages]:find("No changes since base", 1, true)
     end, 10), "The scope key switches to the recorded base")
     for _, q in ipairs(Snacks.picker.get()) do q:close() end
     -- From a root below the repository's top (a monorepo package), changes are still named from the top.
@@ -414,12 +414,12 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
     local files = core.files
     core.files = function() return {} end
     require("taskbay.review").review(a)
-    assert(vim.wait(3000, function() return messages[#messages]:find("No working changes", 1, true) end, 10))
+    assert(vim.wait(3000, function() return messages[#messages]:find("No changes in " .. require("taskbay.store").label(a) .. " yet", 1, true) end, 10))
     core.files = function(_, s)
       return s == "issue" and { { file = "committed.txt", cwd = a.path, text = "M [issue] committed.txt" } } or {}
     end
     require("taskbay.review").review(a)
-    p = next_picker("issue changes (1)")
+    p = next_picker("changes since base (1)")
     p:close()
     core.files = files
   end
@@ -476,7 +476,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   end, 10), "A restart relaunches pi")
   assert(vim.tbl_contains(core.jobs[lws.id].argv, "Implement the attached task."),
     "A restart replays the task text in a fresh conversation")
-  assert(vim.wo.winbar:find(tasks.label(lws), 1, true),
+  assert(vim.wo.winbar:find("Pi " .. vim.fs.basename(lws.repo) .. "/" .. lws.number .. " ", 1, true),
     "Restarting in place keeps the agent terminal winbar: " .. tostring(vim.wo.winbar))
   local corrupt_session = temp .. "/corrupt-session.jsonl"
   write(corrupt_session, { "{not json" })
@@ -532,7 +532,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   core.workspaces[ghost.id] = ghost -- register so tab routing finds it
 
   -- continue: refuse when not started, refuse while busy, paste when idle.
-  expect_error(function() core.continue(b) end, "with p before continuing")
+  expect_error(function() core.continue(b) end, "Start the agent first (p)")
   await(function() core.start(a) end) -- resume; the stub settles idle
   assert(vim.wait(5000, function() return core.jobs[a.id].sequence ~= nil end, 10))
   local ajob = core.jobs[a.id]
@@ -562,7 +562,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(sl:find("Pi ", 1, true) and sl:find(tasks.label(b), 1, true) and not sl:find("pending", 1, true),
     "Stopped/prepared statusline omits pending model: " .. vim.inspect(sl))
   core.jobs[b.id] = { activity = "starting" }
-  assert(ui.statusline():find("| pending", 1, true), "Live statusline shows pending before model arrives")
+  assert(not ui.statusline():find("pending", 1, true), "The statusline leaves the model out until it is known")
   core.jobs[b.id].model = "ollama/mellum"
   assert(ui.statusline():find("| ollama/mellum", 1, true), "Live statusline shows active model")
   core.jobs[b.id] = nil
@@ -570,7 +570,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   local ghost_sl = ui.statusline()
   assert(ghost_sl:find("prepared", 1, true) and not ghost_sl:find("pending", 1, true),
     "A prepared workspace renders its status without pending: " .. vim.inspect(ghost_sl))
-  assert(ui.tabline():find("Tab 1", 1, true), "Tabs that are not task tabs render as plain tabs")
+  assert(ui.tabline():find("%1T \u{e725} ", 1, true), "The first tab not a task's is the main tab: " .. ui.tabline())
   vim.cmd("tabclose")
   core.workspaces[ghost.id] = nil
 
