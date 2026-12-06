@@ -35,6 +35,8 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   expect_error(function() tasks.parse({ "# ", "", "Body" }) end, "Write the task's title after '# '")
   local progress = tasks.actions({ body = "Intro\n- [ ] first\n- [x] second\n* [X] third\n- [ ]\n- plain line" })
   assert(progress.done == 2 and progress.total == 4, vim.inspect(progress))
+  assert(vim.deep_equal(tasks.unchecked({ body = "Intro\n  - [ ] first\n- [x] second\n* [ ] third\n- [ ] fourth" }, 2),
+    { "- [ ] first", "* [ ] third" }), "unchecked returns up to limit trimmed unchecked items")
   assert(tasks.actions({ body = "no checklist" }).total == 0, "Tasks may have no action list")
   for _, fn in ipairs({
     function() tasks.repository(repo.root, "github") end,
@@ -535,7 +537,24 @@ T.case("task prompts follow the configured agent without implying automatic dele
   assert(prompt:find("Create and edit files only inside this worktree", 1, true)
     and prompt:find("Run relevant tests with a timeout", 1, true)
     and prompt:find("Leave changes for human review", 1, true), "Trimming must retain worktree, testing and approval rules")
+  -- Multi-step checklist tasks include the /compact hint and checklist-driven continue / update prompts.
+  tasks.update(task, task.title, "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n" .. string.rep("x", 1600))
+  job.activity = "idle"
+  core.continue(workspace)
+  assert(vim.wait(3000, function()
+    local pasted = T.received(workspace)
+    return pasted:find("Next unchecked actions:\n- [ ] four", 1, true) ~= nil
+      and pasted:find("/compact", 1, true) ~= nil
+  end, 10), "continue must include next unchecked items and /compact hint after 3 completed steps")
   assert(await(function() return core.stop_wait(workspace, job) end))
+  tasks.update(task, task.title, "- [x] one\n- [ ] two\n" .. string.rep("y", 1600))
+  await(function() core.start(workspace) end) -- resumes and sends truncated live task update
+  assert(vim.wait(4000, function()
+    local pasted = T.received(workspace)
+    return pasted:find("... (truncated; read " .. tasks.file(task), 1, true) ~= nil
+      and pasted:find("Next unchecked actions:\n- [ ] two", 1, true) ~= nil
+  end, 10), "Long live task updates must truncate body and surface next unchecked items")
+  assert(await(function() return core.stop_wait(workspace, core.jobs[workspace.id]) end))
   T.configure({ agent = "pi" })
 end)
 

@@ -283,6 +283,18 @@ function M.actions(task)
   return { done = done, total = total }
 end
 
+-- Up to limit unchecked '- [ ]' lines from task.body (trimmed), for focused continuation prompts.
+function M.unchecked(task, limit)
+  local items = {}
+  for line in vim.gsplit(task.body or "", "\n", { plain = true }) do
+    if line:match("^%s*[-*] %[ %]") then
+      items[#items + 1] = vim.trim(line)
+      if limit and #items >= limit then break end
+    end
+  end
+  return items
+end
+
 -- Task metadata: a '.tasks/NNN.json' sidecar next to the Markdown file. The
 -- Markdown stays minimal (title, body, nothing else); the sidecar holds the
 -- full snapshot of imported remote issues verbatim plus editable fields and
