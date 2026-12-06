@@ -4,6 +4,19 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-06
+
+Drop subagents and the review action; optimize prompts for small models ([#70](https://github.com/jacobandresen/taskbay.nvim/issues/70)).
+
+### Removed
+
+- Removed `pi-subagents`, `child-policy.ts`, `build.lua`, `:TaskbaySetup`, and the `npm` installation step; `agents/pi/extension.ts` is now a zero-dependency status reporter.
+- Removed the `Space a r` (`terminal.review()` / `pi.review()`) subagent review action.
+
+### Changed
+
+- Restructured `task_prompt()` into concise, scannable sections (`## Workspace`, `## Checklist`, `## Resuming`, `## Rules`) and switched restart context to `git status -s` and `git diff --stat` to keep small-model context usage low.
+
 ## [0.2.4] - 2026-12-06
 
 Tab-scoped Snacks explorers, root detection, navigation hardening, and exhaustive navigation tests ([#68](https://github.com/jacobandresen/taskbay.nvim/issues/68)).
@@ -274,6 +287,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.2.5]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.1...v0.2.2
