@@ -26,5 +26,26 @@ H.run("regression #25: F6 hides the standalone agent terminal", function()
   keys("<F6>")
   wait_for("F6 must show the same agent again", "return vim.api.nvim_get_current_buf() == agent_buf")
   assert(lua("return #Snacks.terminal.list()") == 1, "Showing it again must not start another agent")
+  assert(lua("return vim.b[agent_buf].taskbay_agent") == true, "The standalone terminal is an agent")
+  -- A file opened over the standalone agent goes to a code window; the agent stays.
+  lua("vim.cmd.stopinsert() vim.cmd.edit(vim.fn.fnameescape(...))", H.repo .. "/README.md")
+  wait_for("The file must open beside the standalone agent", [[
+    return #vim.fn.win_findbuf(agent_buf) == 1 and vim.bo.buftype == "" and vim.api.nvim_buf_get_name(0):sub(-9) == "README.md"
+  ]])
+  lua("vim.api.nvim_set_current_win(vim.fn.win_findbuf(agent_buf)[1]) vim.cmd.split()")
+  wait_for("A split of the standalone agent must not show it twice", "return #vim.fn.win_findbuf(agent_buf) == 1")
+  -- Alone in its tab, Snacks would close the agent's window for a file opened over it.
+  lua("vim.cmd.stopinsert() vim.api.nvim_set_current_win(vim.fn.win_findbuf(agent_buf)[1]) vim.cmd.only() vim.cmd.edit(vim.fn.fnameescape(...))",
+    H.repo .. "/README.md")
+  wait_for("Alone in its tab, the standalone agent must keep its window", [[
+    return #vim.fn.win_findbuf(agent_buf) == 1 and #vim.fn.win_findbuf(vim.fn.bufnr(...)) == 1
+  ]], nil, H.repo .. "/README.md")
+  -- F6 in another tab brings the agent there instead of hiding it out of sight.
+  lua("vim.cmd.stopinsert() vim.cmd('tabedit ' .. vim.fn.fnameescape(...)) require('taskbay.terminal').toggle()",
+    H.repo .. "/README.md")
+  wait_for("F6 in another tab must move the agent there", [[
+    local wins = vim.fn.win_findbuf(agent_buf)
+    return #wins == 1 and vim.api.nvim_win_get_tabpage(wins[1]) == vim.api.nvim_get_current_tabpage()
+  ]])
   lua("vim.cmd.stopinsert(); for _, t in ipairs(Snacks.terminal.list()) do vim.fn.jobstop(vim.bo[t.buf].channel) end")
 end)

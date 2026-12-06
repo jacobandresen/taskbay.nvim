@@ -15,26 +15,6 @@ local function format_row(item)
   }
 end
 
-local function layout()
-  return {
-    layout = {
-      box = "horizontal",
-      width = 0,
-      height = 0.9,
-      { win = "preview", title = "{preview}", border = true,
-        footer = " Enter open  C-g working/base  C-r refresh ", footer_pos = "center" },
-      {
-        box = "vertical",
-        width = vim.o.columns < 90 and 0.25 or 0.3,
-        border = true,
-        title = "{title}",
-        { win = "input", height = 1, border = "bottom" },
-        { win = "list", border = "none" },
-      },
-    },
-  }
-end
-
 function M.preview(ctx)
   local item = ctx.item
   ctx.preview:reset()
@@ -65,11 +45,12 @@ function M.preview(ctx)
       return
     end
     local lines = vim.split(result.stdout, "\n", { plain = true })
-    if #lines > 10000 then
+    if result.stdout == "" then
+      lines = { "No textual diff (the file may have changed since refresh)." }
+    elseif #lines > 10000 then
       lines = vim.list_slice(lines, 1, 10000)
       table.insert(lines, 1, "Preview truncated to 10,000 lines; open the file to inspect all content.")
     end
-    if result.stdout == "" then lines = { "No textual diff (the file may have changed since refresh)." } end
     ctx.preview:set_lines(lines)
     ctx.preview:highlight({ ft = "diff" })
   end)
@@ -102,7 +83,8 @@ function M.review(workspace, scope)
       items = rows,
       format = format_row,
       preview = M.preview,
-      layout = layout(),
+      layout = core.picker_layout(vim.o.columns < 90 and 0.25 or 0.3, 0.9,
+        " Enter open  C-g working/base  C-r refresh ", true),
       previewers = { diff = { style = "syntax" } },
       confirm = function(picker, item)
         if not item then return end
@@ -112,8 +94,7 @@ function M.review(workspace, scope)
         end
         picker:close()
         if workspace then core.open(workspace) end
-        -- The agent's window is pinned to its terminal: open the file beside it instead.
-        if vim.wo.winfixbuf or vim.bo.buftype == "terminal" then vim.cmd("botright vsplit") end
+        core.code_window()
         -- magic.file = false: the name is taken literally (no backtick shell commands, no %, # or $VAR).
         vim.api.nvim_cmd({ cmd = "edit", args = { path .. "/" .. item.file }, magic = { file = false } }, {})
       end,

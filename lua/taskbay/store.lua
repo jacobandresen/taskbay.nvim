@@ -34,13 +34,10 @@ local function id(target)
   return ("%.0f"):format(target.number)
 end
 
--- Short display name derived from the title ("2-fix-kitty-clip"); nil without a
--- title or a valid ID (invalid IDs keep failing loudly at their call sites).
-function M.name(target, width)
-  if not valid_id(target.number) then return nil end
+-- The title's slug cut to width; nil without a title.
+local function titled(target, width)
   local title = vim.trim(target.title or "")
-  if title == "" then return nil end
-  return tostring(target.number) .. "-" .. slug(title):sub(1, width or 24):gsub("%-+$", "")
+  return title ~= "" and (slug(title):sub(1, width):gsub("%-+$", "")) or nil
 end
 
 function M.remote(name)
@@ -64,7 +61,10 @@ end
 
 function M.label(target)
   local kind = source(target)
-  local name = M.name(target)
+  -- Short display name derived from the title ("2-fix-kitty-clip"); without a title or a valid
+  -- ID the number alone (invalid IDs keep failing loudly in id()).
+  local title = valid_id(target.number) and titled(target, 24)
+  local name = title and (tostring(target.number) .. "-" .. title)
   if name then
     return kind == "local" and (target.repo .. "/" .. name) or (target.repo .. "#" .. name)
   end
@@ -72,9 +72,8 @@ function M.label(target)
 end
 -- Worktree directory and branch name: the ID, then the slugified title ("3-add-a-farewell-function").
 function M.stem(target)
-  local title = vim.trim(target.title or "")
-  if title == "" then return id(target) end
-  return id(target) .. "-" .. slug(title):sub(1, 40):gsub("%-+$", "")
+  local title = titled(target, 40)
+  return title and (id(target) .. "-" .. title) or id(target)
 end
 
 local function branch_prefix(target) return source(target) == "local" and "task/" or "issue/" end
@@ -124,17 +123,16 @@ local function task_files(target, problems)
   if not vim.uv.fs_stat(directory) then return files end
   for name, kind in vim.fs.dir(directory) do
     local parsed, task_id = pcall(number, name)
+    local sidecar = name:match("^(%d+)%.json$")
     if not parsed then
       check(false, tostring(task_id))
-      task_id = nil
-    end
-    if task_id and (kind == "file" or kind == "link") then
+    elseif task_id and (kind == "file" or kind == "link") then
       if check(task_id > 0 and not seen[task_id], "Invalid or duplicate local task ID: " .. name) then
         seen[task_id] = true
         files[#files + 1] = { number = task_id, task_file = name }
       end
-    elseif name:match("^(%d+)%.json$") then
-      sidecars[tonumber(name:match("^(%d+)"))] = name
+    elseif sidecar then
+      sidecars[tonumber(sidecar)] = name
     end
   end
   -- A metadata sidecar without its Markdown file means the task was mangled.
@@ -145,6 +143,12 @@ local function task_files(target, problems)
   return files
 end
 
+-- A local task's target in repo (a local repository) without reading its file.
+function M.local_target(repo, number, task_file)
+  return { source = "local", task_root = repo.root, repo = repo.repo, host = "local", number = number,
+    path = repo.root, task_file = task_file }
+end
+
 function M.file(target)
   assert(source(target) == "local", "Only local tasks have a source file")
   id(target)
@@ -153,10 +157,8 @@ function M.file(target)
   local stale = name and not name:find("/", 1, true) and number(name) == target.number
     and not vim.uv.fs_lstat(directory .. "/" .. name)
   if not name or stale then
-    name = nil
-    for _, item in ipairs(task_files(target)) do
-      if item.number == target.number then name = item.task_file end
-    end
+    local item = vim.iter(task_files(target)):find(function(item) return item.number == target.number end)
+    name = item and item.task_file
   end
   assert(type(name) == "string" and number(name) == target.number, "Local task file does not match its ID")
   local path = directory .. "/" .. name
@@ -217,11 +219,8 @@ providers["local"] = {
           next_id = math.max(next_id, workspace.number + 1)
         end
       end
-      local task = {
-        source = "local", number = next_id, task_root = repo.root,
-        task_file = ("%03d-%s.md"):format(next_id, slug(title)),
-        title = title, repo = repo.repo, host = "local", path = repo.root,
-      }
+      local task = M.local_target(repo, next_id, ("%03d-%s.md"):format(next_id, slug(title)))
+      task.title = title
       local path = directory .. "/" .. task.task_file
       assert(core().inside(path, directory), "Local task files must stay inside .tasks")
       local data = M.text(title, body)
@@ -286,14 +285,19 @@ end
 -- Markdown stays minimal (title, body, nothing else); the sidecar holds the
 -- full snapshot of imported remote issues verbatim plus editable fields and
 -- relations, and is itself a plain editable JSON file.
-function M.meta_path(target, task_path)
-  assert(source(target) == "local", "Only local tasks have a metadata sidecar")
+local function sidecar(target)
   id(target)
   local directory = task_directory(target)
-  local path = task_path or M.file(target)
-  local candidate = vim.fs.dirname(path) .. "/" .. ("%03d.json"):format(target.number)
-  assert(core().inside(candidate, directory), "Task metadata must stay inside .tasks")
-  return candidate
+  local path = directory .. ("/%03d.json"):format(target.number)
+  assert(core().inside(path, directory), "Task metadata must stay inside .tasks")
+  return path
+end
+
+-- Without task_path the Markdown file must still exist.
+function M.meta_path(target, task_path)
+  assert(source(target) == "local", "Only local tasks have a metadata sidecar")
+  if not task_path then M.file(target) end
+  return sidecar(target)
 end
 
 function M.get_meta(target, task_path)
@@ -351,10 +355,7 @@ function M.delete(target)
   assert(source(target) == "local", "Only local tasks can be deleted")
   -- Delete tolerates an already-missing Markdown file (stale dashboard row):
   -- resolve the sidecar from the ID, the Markdown only when it still exists.
-  id(target)
-  local directory = task_directory(target)
-  local meta = directory .. "/" .. ("%03d.json"):format(target.number)
-  assert(core().inside(meta, directory), "Task metadata must stay inside .tasks")
+  local meta = sidecar(target)
   local ok, path = pcall(M.file, target)
   if ok and vim.uv.fs_stat(path) then assert(vim.uv.fs_unlink(path)) end
   if vim.uv.fs_stat(meta) then assert(vim.uv.fs_unlink(meta)) end

@@ -18,8 +18,8 @@ T.case("toggle hides the sole agent window while a float is visible", function()
   local float_win = vim.api.nvim_open_win(float_buf, false, { relative = "editor", width = 12, height = 2, row = 0, col = 0 })
 
   terminal.toggle()
-  assert(vim.api.nvim_get_current_buf() ~= job.buf and not vim.wo.winfixbuf and not job.exited,
-    "The sole normal window must swap to an unpinned blank buffer while the float stays open")
+  assert(vim.api.nvim_get_current_buf() ~= job.buf and not job.exited,
+    "The sole normal window must swap to a blank buffer while the float stays open")
   vim.api.nvim_win_close(float_win, true)
 end)
 

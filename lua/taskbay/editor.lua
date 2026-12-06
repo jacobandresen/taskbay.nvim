@@ -4,7 +4,9 @@ local tasks = require("taskbay.store")
 local fields = require("taskbay.fields")
 local publishing = {}
 
-local identity, fetch = tasks.identity, tasks.get
+local identity, fetch, read = tasks.identity, tasks.get, core.read
+-- A file's contents, or nil when it does not exist.
+local function contents(path) return vim.uv.fs_stat(path) and read(path) end
 
 local function paths(target)
   if target.source == "local" then return tasks.file(target) end
@@ -16,19 +18,31 @@ M.paths = paths -- also used by the Fields tab for remote draft baselines
 
 local function refresh(target, title, body)
   local progress = body and tasks.actions({ body = body }) or nil
-  for _, workspace in pairs(core.workspaces) do
-    if identity(workspace) == identity(target) then
-      workspace.title = core.clean(title)
-      if progress then workspace.actions_done, workspace.actions_total = progress.done, progress.total end
-      core.save(workspace)
-      core.task(function() core.refresh(workspace) end) -- renames the worktree after the title
-    end
+  for _, workspace in ipairs(core.workspaces_of(target)) do
+    workspace.title = core.clean(title)
+    if progress then workspace.actions_done, workspace.actions_total = progress.done, progress.total end
+    core.save(workspace)
+    core.task(function() core.refresh(workspace) end) -- renames the worktree after the title
   end
   core.changed()
 end
 
-local function read(path)
-  return table.concat(vim.fn.readfile(path), "\n")
+-- Point a task buffer's draft info at the renamed or retitled target.
+function M.retarget(buf, values)
+  local info = vim.b[buf].taskbay_task
+  if info then
+    info.target = vim.tbl_extend("force", info.target, values)
+    vim.b[buf].taskbay_task = info
+  end
+end
+
+-- Runs fn in buf with the BufWritePost rename and refresh suspended; returns pcall's results.
+-- A failure must not leave the flag set: later saves would skip rename and refresh.
+function M.quietly(buf, fn)
+  vim.b[buf].taskbay_renaming = true
+  local ok, err = pcall(vim.api.nvim_buf_call, buf, fn)
+  vim.b[buf].taskbay_renaming = false
+  return ok, err
 end
 
 -- Pick up on-disk changes, then write pending buffer edits.
@@ -52,27 +66,18 @@ local function follow_rename(buf, target)
   local name, old = tasks.rename(target)
   if not old then return end
   target.task_file = name
-  local info = vim.b[buf].taskbay_task
-  if info then
-    info.target.task_file = name
-    vim.b[buf].taskbay_task = info
-  end
-  for _, workspace in pairs(core.workspaces) do
-    if identity(workspace) == identity(target) then
-      workspace.task_file = name
-      core.save(workspace)
-    end
+  M.retarget(buf, { task_file = name })
+  for _, workspace in ipairs(core.workspaces_of(target)) do
+    workspace.task_file = name
+    core.save(workspace)
   end
   local path = tasks.file(target)
   vim.schedule(function()
     if not vim.api.nvim_buf_is_valid(buf) then return end
-    vim.b[buf].taskbay_renaming = true
-    -- A failed write must not leave the flag set: later saves would skip rename and refresh.
-    local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
+    local ok, err = M.quietly(buf, function()
       vim.cmd("silent keepalt file " .. vim.fn.fnameescape(path))
       vim.cmd("silent write!") -- same content; clears the "not edited" state so plain :w keeps working
     end)
-    vim.b[buf].taskbay_renaming = false
     if not ok then vim.notify("Cannot save renamed task file: " .. tostring(err), vim.log.levels.ERROR) end
   end)
   core.notify("Renamed task file to " .. name, vim.log.levels.INFO)
@@ -89,15 +94,11 @@ local function attach_local_autosave(buf, target)
         follow_rename(buf, target)
         local current = fetch(target)
         target.title = core.clean(current.title)
-        local info = vim.b[buf].taskbay_task
-        if info then
-          info.target.title = target.title
-          vim.b[buf].taskbay_task = info
-        end
+        M.retarget(buf, { title = target.title })
         refresh(target, current.title, current.body)
         fields.decorate(buf, target)
-        for _, workspace in pairs(core.workspaces) do
-          if workspace.started and identity(workspace) == identity(target) then
+        for _, workspace in ipairs(core.workspaces_of(target)) do
+          if workspace.started then
             local job = core.jobs[workspace.id]
             local running = job and not job.exited
             local hint = running and "; the running agent keeps the old text until then." or "; p resumes and sends it."
@@ -127,7 +128,7 @@ function M.open(target, reload)
   core.task(function()
     local path, baseline = paths(target)
     local local_task = target.source == "local"
-    local previous = vim.uv.fs_stat(path) and read(path)
+    local previous = contents(path)
     local buf = vim.fn.bufnr(path)
     local tick = buf >= 0 and vim.api.nvim_buf_get_changedtick(buf)
     if reload then
@@ -140,7 +141,7 @@ function M.open(target, reload)
       local issue = fetch(target)
       assert(buf < 0 or vim.api.nvim_buf_get_changedtick(buf) == tick,
         "Draft changed while fetching; no local edits were replaced")
-      assert((vim.uv.fs_stat(path) and read(path)) == previous,
+      assert(contents(path) == previous,
         "Draft changed on disk while fetching; no local edits were replaced")
       core.write(path, tasks.text(issue.title, issue.body))
       -- The full issue snapshot (labels, assignees, milestone, comments, ...)
@@ -181,13 +182,12 @@ function M.open(target, reload)
       vim.api.nvim_win_set_buf(0, buf)
     end
     -- Two tabs: Task (this buffer: title, body, relations) and Fields.
-    local bar = local_task
+    local driver = tasks.driver(target)
+    core.winbar(buf, local_task
         and (" \u{f0f6} Task  ·  :write save  ·  Tab fields  ·  " .. core.key("revise")
           .. " revise  ·  " .. core.key("panel") .. " panel ")
-      or (" " .. tasks.driver(target).glyph .. " " .. tasks.driver(target).title
-        .. " draft  ·  :write save  ·  Tab fields  ·  " .. core.key("publish")
-        .. " publish  ·  " .. core.key("revise") .. " revise ")
-    core.winbar(buf, bar)
+      or (" " .. driver.glyph .. " " .. driver.title .. " draft  ·  :write save  ·  Tab fields  ·  "
+        .. core.key("publish") .. " publish  ·  " .. core.key("revise") .. " revise "))
     if local_task then
       attach_local_autosave(buf, target)
     else
@@ -210,35 +210,29 @@ end
 function M.field_diffs(overlay, issue)
   if not overlay then return nil end
   issue = issue or {}
-  local function changed(old_list, new_list)
-    local old, present, add, remove = {}, {}, {}, {}
-    for _, value in ipairs(old_list or {}) do old[value] = true end
-    for _, value in ipairs(new_list or {}) do
-      present[value] = true
-      if not old[value] then add[#add + 1] = value end
-    end
-    for value in pairs(old) do if not present[value] then remove[#remove + 1] = value end end
-    return add, remove
+  -- The values of list a missing from list b.
+  local function missing(a, b)
+    return vim.tbl_filter(function(value) return not vim.tbl_contains(b or {}, value) end, a or {})
   end
-  local add_labels, remove_labels = changed(issue.labels, overlay.labels)
-  local add_assignees, remove_assignees = changed(issue.assignees, overlay.assignees)
-  local milestone = (overlay.milestone or "") ~= (issue.milestone or "") and (overlay.milestone or "") or nil
-  local state = (overlay.state or "open") ~= (issue.state or "open") and overlay.state or nil
-  if #add_labels == 0 and #remove_labels == 0 and #add_assignees == 0 and #remove_assignees == 0
-    and not milestone and not state then
-    return nil
-  end
-  return { add_labels = add_labels, remove_labels = remove_labels,
-    add_assignees = add_assignees, remove_assignees = remove_assignees, milestone = milestone, state = state }
+  local diffs = {
+    add_labels = missing(overlay.labels, issue.labels), remove_labels = missing(issue.labels, overlay.labels),
+    add_assignees = missing(overlay.assignees, issue.assignees),
+    remove_assignees = missing(issue.assignees, overlay.assignees),
+    milestone = (overlay.milestone or "") ~= (issue.milestone or "") and (overlay.milestone or "") or nil,
+    state = (overlay.state or "open") ~= (issue.state or "open") and overlay.state or nil,
+  }
+  local untouched = #diffs.add_labels + #diffs.remove_labels + #diffs.add_assignees + #diffs.remove_assignees == 0
+  if untouched and not diffs.milestone and not diffs.state then return nil end
+  return diffs
 end
 
 -- Human summary of a field diff for the publish confirmation.
 function M.field_changes(diffs)
   local changes = {}
-  for _, label in ipairs(diffs.add_labels or {}) do changes[#changes + 1] = "+label " .. label end
-  for _, label in ipairs(diffs.remove_labels or {}) do changes[#changes + 1] = "-label " .. label end
-  for _, assignee in ipairs(diffs.add_assignees or {}) do changes[#changes + 1] = "+assignee " .. assignee end
-  for _, assignee in ipairs(diffs.remove_assignees or {}) do changes[#changes + 1] = "-assignee " .. assignee end
+  for _, list in ipairs({ { "add_labels", "+label " }, { "remove_labels", "-label " },
+    { "add_assignees", "+assignee " }, { "remove_assignees", "-assignee " } }) do
+    for _, value in ipairs(diffs[list[1]] or {}) do changes[#changes + 1] = list[2] .. value end
+  end
   if diffs.milestone then
     changes[#changes + 1] = "milestone " .. (diffs.milestone == "" and "(none)" or diffs.milestone)
   end
@@ -249,9 +243,7 @@ end
 function M.publish(buf)
   buf = buf or vim.api.nvim_get_current_buf()
   core.task(function()
-    assert(not publishing[buf], "Issue draft is already being published")
-    publishing[buf] = true
-    local ok, err = pcall(function()
+    core.serial(publishing, buf, "Issue draft is already being published", function()
       local info = draft(buf)
       assert(info.target.source ~= "local", "Local tasks save with :write; there is nothing to publish")
       -- Fields edited after this buffer was opened live in the baseline; pick
@@ -269,7 +261,7 @@ function M.publish(buf)
       local saved = read(path)
       -- Fields saved during the confirmation live in the baseline; they must not be published stale
       -- or overwritten below.
-      local fields_saved = vim.uv.fs_stat(baseline) and read(baseline)
+      local fields_saved = contents(baseline)
       if core.choose({ "Cancel", action },
         "Publish this draft to " .. identity(info.target) .. "?"
           .. (diffs and ("\nFields: " .. table.concat(M.field_changes(diffs), ", ")) or "")) ~= action then return end
@@ -278,21 +270,21 @@ function M.publish(buf)
         "Issue changed on " .. tasks.driver(info.target).title
           .. "; publishing was blocked. Review it and use :TaskbayReload before retrying")
       assert(vim.api.nvim_buf_is_valid(buf) and not vim.bo[buf].modified and read(path) == saved
-        and (vim.uv.fs_stat(baseline) and read(baseline)) == fields_saved,
+        and contents(baseline) == fields_saved,
         "Draft changed during confirmation; review it and publish again")
+      local function record()
+        info.title, info.body = title, body
+        core.write(baseline, vim.json.encode(info))
+        if vim.api.nvim_buf_is_valid(buf) then vim.b[buf].taskbay_task = info end
+      end
       local updated, update_error = pcall(tasks.update, info.target, title, body, diffs)
       if not updated then
         -- Part of the update may have arrived (gh edits the text and changes the state in
         -- separate calls). Record what did, keeping the fields, so a retry sends the rest.
         local now = fetch(info.target)
-        if now.title == title and (now.body or "") == body then
-          info.title, info.body = title, body
-          core.write(baseline, vim.json.encode(info))
-          if vim.api.nvim_buf_is_valid(buf) then vim.b[buf].taskbay_task = info end
-        end
+        if now.title == title and (now.body or "") == body then record() end
         error(update_error, 0)
       end
-      info.title, info.body = title, body
       info.issue = vim.tbl_extend("force", info.issue or {}, { title = title, body = body })
       if info.fields then
         for _, key in ipairs({ "labels", "assignees", "milestone", "state", "relations" }) do
@@ -300,13 +292,10 @@ function M.publish(buf)
         end
       end
       info.fields = nil -- pushed; the next Fields edit starts from the current issue
-      core.write(baseline, vim.json.encode(info))
-      if vim.api.nvim_buf_is_valid(buf) then vim.b[buf].taskbay_task = info end
+      record()
       refresh(info.target, title)
       core.notify("Published " .. identity(info.target), vim.log.levels.INFO)
     end)
-    publishing[buf] = nil
-    if not ok then error(err, 0) end
   end)
 end
 
@@ -316,8 +305,7 @@ function M.agent(buf)
     local info = draft(buf)
     local workspace = core.current()
     if not (workspace and identity(workspace) == identity(info.target)) then
-      local started = vim.iter(vim.tbl_values(core.workspaces))
-        :any(function(other) return identity(other) == identity(info.target) end)
+      local started = #core.workspaces_of(info.target) > 0
       error(started and ("Switch to this task's tab first (Enter in " .. core.key("panel") .. ")")
         or ("Start this task from " .. core.key("panel") .. " first"), 0)
     end
@@ -351,8 +339,7 @@ function M.compose(repo, on_created)
   vim.api.nvim_buf_set_name(buf, name)
   -- New tasks start with an Actions checklist: the agent works through and keeps it current.
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# ", "", "## Actions", "", "- [ ] " })
-  -- Leave a pinned or terminal window alone.
-  if vim.wo.winfixbuf or vim.bo.buftype == "terminal" then vim.cmd("botright vsplit") end
+  core.code_window()
   vim.api.nvim_win_set_buf(0, buf)
   core.winbar(buf, " \u{f0f6} New task  ·  :write creates  ·  " .. core.key("panel") .. " starts ")
   local write

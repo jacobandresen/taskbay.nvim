@@ -238,7 +238,7 @@ local helpers = [[
   end
 ]]
 
--- Checks between steps: every window that shows an agent's terminal is pinned to it (winfixbuf),
+-- Checks between steps: an agent's terminal shows in at most one window and a tab shows one agent,
 -- and no Neovim error (E123:) or Lua stack trace was shown since the last check, as a notification
 -- or in :messages. H.allow(text) accepts errors containing text, for steps that cause them on purpose.
 local allowed = {}
@@ -247,11 +247,12 @@ local invariants = [[
   local core = require("taskbay.core")
   local problems = {}
   for _, job in pairs(core.jobs) do
-    if job.buf and vim.api.nvim_buf_is_valid(job.buf) then
-      for _, win in ipairs(vim.fn.win_findbuf(job.buf)) do
-        if not vim.wo[win].winfixbuf then problems[#problems + 1] = "agent window " .. win .. " is not pinned" end
-      end
-    end
+    if job.buf and #vim.fn.win_findbuf(job.buf) > 1 then problems[#problems + 1] = "agent shown twice" end
+  end
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    local agents = vim.tbl_filter(function(win) return vim.b[vim.api.nvim_win_get_buf(win)].taskbay_agent end,
+      vim.api.nvim_tabpage_list_wins(tab))
+    if #agents > 1 then problems[#problems + 1] = "two agents in one tab" end
   end
   local function check(text)
     if not (text:find("E%d+:") or text:find("stack traceback", 1, true)) then return end

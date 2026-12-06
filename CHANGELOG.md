@@ -4,6 +4,33 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Changed
+
+- A file opened over an agent window (explorer, picker, `:edit`), including the standalone agent's, opens in a code window beside it, never in the quickfix list, an explorer sidebar or a preview window.
+- An agent shows in one window, at most one per tab: `:split`, `:tab split` or showing a second agent moves it instead of duplicating it.
+- Start, restart, finish and delete run one at a time per task; a second one meanwhile is refused with the reason.
+- In another tab, the agent key brings a visible standalone agent there instead of hiding it out of sight.
+
+### Fixed
+
+- Pressing `p` while a delete stopped the task's agent left an untracked agent running in the removed worktree; pressing it during the finish dialog committed and merged under a running agent.
+- A worktree rename no longer discards edits typed into one of its files while Git moved it.
+- Syncing no longer overwrites labels, assignees, milestone or state edited locally; a field changed on both sides is reported as a kept local edit.
+- Saving a Fields buffer that was open during a sync no longer reverts the fields the sync changed.
+- After an export, labels and state set on the tracker reach the task on the next sync.
+- An issue body with stray carriage returns no longer makes every sync treat the task as edited locally.
+- Syncing a large repository's issues no longer times out after 30 seconds.
+- JSON `null` in sidecars and old issue snapshots no longer breaks Fields, decoration or saving.
+- Text sent to an agent can no longer end the bracketed paste early with a nested end marker and have the rest typed as keys (for example a `!` shell command).
+- The panel lists every task (it stopped at 200), and its cursor no longer jumps to the first task on redraws while a reveal waits.
+- A task's tab label switches to its tab even when its worktree no longer validates; the problem is shown as a warning.
+- A task taken over by another Neovim shows as external, and a stop in progress stays "stopping" when a status update arrives.
+- Deleting a task with a running agent no longer reports a spurious "Cannot refresh" error.
+- Earlier runs' status and prompt files are removed when a new run starts.
+- The error for a missing saved session now names `R`, which starts a new conversation.
+- A local task no longer stores its file's path as its URL.
+- A new task opens beside a window pinned with `winfixbuf` instead of failing with E1513.
+
 ## [0.2.1] - 2026-12-03
 
 Agent focus and hardening against data loss, races and bad input ([#62](https://github.com/jacobandresen/taskbay.nvim/issues/62)).

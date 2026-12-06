@@ -7,7 +7,18 @@ local function command() return core.agent().terminal() end
 
 -- Bracketed paste of text. An end-of-paste marker inside the text would end the paste early and
 -- type the rest as keys, so it is removed.
-function M.bracketed(text) return "\27[200~" .. (text:gsub("\27%[201~", "")) .. "\27[201~" end
+function M.bracketed(text)
+  -- Repeated: removing a nested marker ("\27[20\27[201~1~") would leave a real one behind.
+  local found
+  repeat text, found = text:gsub("\27%[201~", "") until found == 0
+  return "\27[200~" .. text .. "\27[201~"
+end
+
+-- Pastes text into an agent terminal; a closed channel (the agent just exited) only explains.
+local function deliver(channel, text)
+  if pcall(vim.api.nvim_chan_send, channel, M.bracketed(text)) then return true end
+  core.notify("The agent has exited; start it with " .. core.key("agent"), vim.log.levels.WARN)
+end
 
 local function opts()
   local cwd = core.root()
@@ -17,27 +28,16 @@ local function opts()
   if vim.bo.buftype == "terminal" and type(term) == "table" and term.cwd and vim.deep_equal(term.cmd, command()) then
     cwd = term.cwd
   end
-  return {
-    cwd = cwd,
-    count = 1,
-    win = {
-      position = "right",
-      width = 0.5,
-      wo = {
-        number = false,
-        relativenumber = false,
-        signcolumn = "no",
-        winbar = " \u{f085} " .. core.agent().title .. " (standalone) ",
-      },
-    },
-  }
+  return { cwd = cwd, count = 1, win = {
+    b = { taskbay_agent = true }, position = "right", width = 0.5,
+    wo = { number = false, relativenumber = false, signcolumn = "no",
+      winbar = " \u{f085} " .. core.agent().title .. " (standalone) " },
+  } }
 end
 
 local function running()
   if not Snacks then return end
-  local options = opts()
-  options.create = false
-  local term = Snacks.terminal.get(command(), options)
+  local term = Snacks.terminal.get(command(), vim.tbl_extend("force", opts(), { create = false }))
   -- Snacks keeps the buffer of an agent that exited with an error; its channel is closed.
   if term and term:buf_valid() and vim.bo[term.buf].buftype == "terminal"
     and vim.fn.jobwait({ vim.bo[term.buf].channel }, 0)[1] == -1 then
@@ -58,16 +58,7 @@ function M.toggle(resume)
         -- The agent key focuses a visible agent from elsewhere in the tab; it hides it only from
         -- its own window.
         if resume and win ~= current then return core.show(workspace) end
-        local normal = vim.tbl_filter(function(w)
-          return vim.api.nvim_win_get_config(w).relative == ""
-        end, vim.api.nvim_tabpage_list_wins(0))
-        if #normal <= 1 then
-          vim.wo[win].winfixbuf = false
-          vim.api.nvim_win_set_buf(win, vim.api.nvim_create_buf(true, false))
-        else
-          vim.api.nvim_win_close(win, false)
-        end
-        return
+        return core.hide(win)
       end
       if not job.exited then return core.show(workspace) end
     end
@@ -78,25 +69,20 @@ function M.toggle(resume)
   if not Snacks then
     return core.notify("Snacks is not available yet; try again shortly", vim.log.levels.WARN)
   end
-  local term = resume and running()
-  if term and term:win_valid() and term.win ~= vim.api.nvim_get_current_win() then return term:focus() end
+  local term = running()
+  if term and term:win_valid() then
+    -- Shown in another tab: bring it here rather than hide it out of sight.
+    if vim.api.nvim_win_get_tabpage(term.win) ~= vim.api.nvim_get_current_tabpage() then
+      term:hide()
+      return term:show():focus()
+    end
+    if resume and term.win ~= vim.api.nvim_get_current_win() then return term:focus() end
+  end
   Snacks.terminal.toggle(argv, opts())
 end
 
 -- True while context can be sent: a managed agent runs or an agent terminal exists.
 function M.available() return core.live() > 0 or running() ~= nil end
-
--- The exact text to transfer: whole file, whole selected lines, or the precise
--- character-wise range (a selection may cover part of one line).
-local function transfer_text()
-  local first, last_line = vim.fn.line("'<"), vim.fn.line("'>")
-  local mode = vim.fn.visualmode()
-  -- getregion keeps a multibyte last character whole; '> marks only its first byte.
-  local text = table.concat(vim.fn.getregion(vim.fn.getpos("'<"), vim.fn.getpos("'>"), { type = mode }), "\n")
-  local range = mode == "V" and (" lines %d-%d"):format(first, last_line)
-    or (" %d:%d-%d:%d"):format(first, vim.fn.col("'<"), last_line, vim.fn.col("'>"))
-  return text, range
-end
 
 function M.send(visual)
   local workspace = core.current()
@@ -125,23 +111,23 @@ function M.send(visual)
     )
   end
   local path = core.real(file):sub(#core.real(root) + 2)
-  -- Only selections read the visual marks: for whole-file sends they may be stale or unset.
+  -- The whole file, or the precise selection (which may cover part of one line). Only selections
+  -- read the visual marks: for whole-file sends they may be stale or unset.
   local content, label = table.concat(vim.api.nvim_buf_get_lines(source, 0, -1, false), "\n"), ""
-  if visual then content, label = transfer_text() end
+  if visual then
+    local first, last, mode = vim.fn.line("'<"), vim.fn.line("'>"), vim.fn.visualmode()
+    -- getregion keeps a multibyte last character whole; '> marks only its first byte.
+    content = table.concat(vim.fn.getregion(vim.fn.getpos("'<"), vim.fn.getpos("'>"), { type = mode }), "\n")
+    label = mode == "V" and (" lines %d-%d"):format(first, last)
+      or (" %d:%d-%d:%d"):format(first, vim.fn.col("'<"), last, vim.fn.col("'>"))
+  end
   if #content > 100000 then
     return core.notify("Context is larger than 100 KB; send a smaller selection", vim.log.levels.WARN)
   end
-  local text = ("File: %s%s (%sbuffer snapshot)\n```%s\n%s\n```\n"):format(
-    vim.json.encode(path),
-    label,
-    vim.bo[source].modified and "unsaved " or "",
-    vim.bo[source].filetype,
-    content
-  )
+  local text = ("File: %s%s (%sbuffer snapshot)\n```%s\n%s\n```\n"):format(vim.json.encode(path), label,
+    vim.bo[source].modified and "unsaved " or "", vim.bo[source].filetype, content)
   -- The channel closes just before on_exit marks a job exited.
-  if not pcall(vim.api.nvim_chan_send, job and job.channel or vim.bo[term.buf].channel, M.bracketed(text)) then
-    return core.notify("The agent has exited; start it with " .. core.key("agent"), vim.log.levels.WARN)
-  end
+  if not deliver(job and job.channel or vim.bo[term.buf].channel, text) then return end
   if workspace then
     core.show(workspace)
   else
@@ -160,9 +146,7 @@ function M.review()
     return core.notify("The agent has not reported its active model yet; inspect its terminal", vim.log.levels.WARN)
   end
   local text = core.agent().review(job.model)
-  if not pcall(vim.api.nvim_chan_send, job.channel, M.bracketed(text)) then
-    return core.notify("The agent has exited; start it with " .. core.key("agent"), vim.log.levels.WARN)
-  end
+  if not deliver(job.channel, text) then return end
   core.show(workspace)
   core.notify("Review request pasted into the agent; press Enter there to submit", vim.log.levels.INFO)
 end
