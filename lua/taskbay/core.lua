@@ -1546,14 +1546,13 @@ local function finish_pr(workspace, primary, remote, repo)
     local title = ok_task and task.title and task.title ~= "" and task.title or tasks.label(workspace)
     local body = ok_task and task.body or ""
     local ok_meta, meta = pcall(tasks.get_meta, workspace)
-    local issue_num = ok_meta and type(meta.origin) == "string" and meta.origin:match("#(%d+)$")
-    if issue_num then
-      local same_repo = tasks.identity({
-        source = M.settings().remote, host = repo.host, repo = repo.repo, number = tonumber(issue_num),
-      }) == meta.origin
-      local other_repo = not same_repo and meta.origin:match("^[^/]+/([^#]+)#%d+$")
-      local ref = same_repo and ("#" .. issue_num) or (other_repo and (other_repo .. "#" .. issue_num))
-      if ref and not body:lower():find(ref:lower(), 1, true) then
+    -- Origins are "<host>/<owner>/<repo>#<number>" (tasks.identity). GitHub closes "#N" in the PR's own
+    -- repository and "owner/repo#N" elsewhere on the same host; an issue on another host cannot be linked.
+    local origin = ok_meta and type(meta.origin) == "string" and meta.origin or ""
+    local host, issue_repo, issue_num = origin:match("^([^/]+)/([^#]+)#(%d+)$")
+    if host == repo.host then
+      local ref = (issue_repo == repo.repo and "#" or (issue_repo .. "#")) .. issue_num
+      if not body:lower():find(ref:lower(), 1, true) then
         body = (body ~= "" and (body .. "\n\n") or "") .. "Closes " .. ref
       end
     end

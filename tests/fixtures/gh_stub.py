@@ -19,7 +19,7 @@ ISSUE_FIELDS = {
     "stateReason", "subIssues", "subIssuesSummary", "title", "updatedAt", "url",
 }
 REPO_FIELDS = {"nameWithOwner", "url", "defaultBranchRef", "name", "owner", "id"}
-PR_FIELDS = {"number", "url", "state", "headRefName", "baseRefName", "title", "body"}
+PR_FIELDS = {"number", "url", "state", "headRefName", "baseRefName", "title", "body", "isCrossRepository"}
 FLAGS = {  # value-taking flags per command; True marks a boolean flag
     ("repo", "view"): {"--json": False},
     ("issue", "list"): {"--repo": False, "--limit": False, "--json": False, "--search": False, "--state": False, "--assignee": False},
@@ -115,7 +115,7 @@ def main():
         prs[str(number)] = {
             "number": number, "title": one(flags, "--title"), "body": body or "", "state": "OPEN",
             "headRefName": one(flags, "--head"), "baseRefName": one(flags, "--base"),
-            "url": "https://github.com/%s/pull/%d" % (REPO, number),
+            "isCrossRepository": False, "url": "https://github.com/%s/pull/%d" % (REPO, number),
         }
         json.dump(state, open(STATE, "w"))
         print(prs[str(number)]["url"])

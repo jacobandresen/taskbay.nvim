@@ -123,14 +123,17 @@ local function normalise_pr(raw)
   }
 end
 
+-- gh matches --head by branch name alone, so a fork's PR from a same-named branch is listed too:
+-- skip those, or finishing would adopt someone else's PR and push to a branch it does not use.
 function M.find_pr(repo, head)
   local result = core().run({
     "gh", "pr", "list", "--repo", slug(repo), "--head", head, "--state", "all",
-    "--limit", "1", "--json", "number,url,state,headRefName",
+    "--limit", "20", "--json", "number,url,state,headRefName,isCrossRepository",
   }, repo.root, false, nil, core().long)
   local list = decode(result.stdout)
-  if type(list) ~= "table" or not list[1] then return nil end
-  return normalise_pr(list[1])
+  for _, raw in ipairs(type(list) == "table" and list or {}) do
+    if raw.isCrossRepository ~= true then return normalise_pr(raw) end
+  end
 end
 
 function M.create_pr(repo, opts)

@@ -4,6 +4,19 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-06
+
+Harden finishing tasks via GitHub PRs.
+
+### Fixed
+
+- Finishing via PR pushes to the task branch's tracking remote (else the primary branch's, `origin`, or the only remote) instead of always `origin`, and a failed push (for example non-fast-forward) says how to recover and keeps the task tab open.
+- Finishing via PR refuses to open a PR when the task branch has no commits ahead of the base branch, or when the primary checkout is no longer on the base branch.
+- A task's PR is found by its saved number first, so a renamed local branch updates the same PR; lookup by branch name ignores PRs from forks.
+- PR bodies link the task's issue with `Closes #N` in the same repository, `Closes owner/repo#N` in another repository on the same host, and not at all on another host.
+- Syncing issues still syncs merged PRs when the repository has no issues.
+- `gh pr create` output with text around the PR URL is accepted.
+
 ## [0.2.7] - 2026-12-06
 
 Close task tabs on finish and support finishing tasks via GitHub PR review and merge ([#73](https://github.com/jacobandresen/taskbay.nvim/issues/73)).
