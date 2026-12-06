@@ -72,7 +72,7 @@ local glyph = {
   starting = "\u{f110}", working = "\u{f110}", waiting = "\u{f252}", unknown = "\u{f059}",
   idle = "\u{f017}", ["no changes"] = "\u{f056}", stopping = "\u{f011}", stopped = "\u{f011}",
   finished = "\u{f00c}", error = "\u{f06a}", missing = "\u{f06a}", new = "\u{f067}",
-  prepared = "\u{f28b}", external = "\u{f08e}",
+  prepared = "\u{f28b}", external = "\u{f08e}", ["in review"] = "\u{f407}", ["pr closed"] = "\u{f00d}",
 }
 
 local function icon(status) return glyph[status] or "\u{f059}" end
@@ -179,6 +179,8 @@ local status_groups = {
   idle = "DiagnosticOk",
   new = "DiagnosticHint",
   prepared = "DiagnosticHint",
+  ["in review"] = "DiagnosticInfo",
+  ["pr closed"] = "DiagnosticWarn",
   finished = "Comment",
 }
 
@@ -365,7 +367,9 @@ local function draw()
     -- A task copied from an issue names it, and says when the issue is closed.
     local meta = new and new.meta or {}
     local issue = type(meta.origin) == "string" and meta.origin:match("#(%d+)$")
-    local link = issue and ("  " .. glyph .. " #" .. issue .. (tostring(meta.state):lower() == "closed" and " closed" or "")) or ""
+    local pr_link = not new and entry.pr and entry.pr.number and ("  PR #" .. entry.pr.number) or ""
+    local link = (issue and ("  " .. glyph .. " #" .. issue .. (tostring(meta.state):lower() == "closed" and " closed" or "")) or "")
+      .. pr_link
     local num_text = "#" .. (new and new.number or entry.number)
     local title_clip = math.max(8, width - 28 - #num_text - 1 - #progress - vim.fn.strdisplaywidth(link))
     local task_text = ("%s %s%s%s"):format(num_text, clip(new and new.title or entry.title, title_clip), progress, link)

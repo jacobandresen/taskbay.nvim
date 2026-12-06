@@ -114,4 +114,42 @@ function M.create(repo, title, body)
     body = body or "", url = url, path = repo.root }
 end
 
+local function normalise_pr(raw)
+  return {
+    number = raw.number,
+    url = text(raw.url),
+    state = (text(raw.state) or "open"):lower(), -- gh reports OPEN / MERGED / CLOSED
+  }
+end
+
+function M.find_pr(repo, head)
+  local result = core().run({
+    "gh", "pr", "list", "--repo", slug(repo), "--head", head, "--state", "all",
+    "--limit", "1", "--json", "number,url,state",
+  }, repo.root, false, nil, core().long)
+  local list = decode(result.stdout)
+  if type(list) ~= "table" or not list[1] then return nil end
+  return normalise_pr(list[1])
+end
+
+function M.create_pr(repo, opts)
+  local argv = {
+    "gh", "pr", "create", "--repo", slug(repo),
+    "--head", opts.head, "--base", opts.base,
+    "--title", opts.title, "--body-file", "-",
+  }
+  local result = core().run(argv, repo.root, false, opts.body or "", core().long)
+  local url = vim.trim(result.stdout)
+  local number = tonumber(url:match("^https?://" .. vim.pesc(slug(repo)) .. "/pull/(%d+)$"))
+  assert(tasks().valid_id(number), "Unexpected PR URL; inspect GitHub before retrying: " .. url)
+  return { number = number, url = url, state = "open" }
+end
+
+function M.pr_status(repo, number)
+  local result = core().run({
+    "gh", "pr", "view", tostring(number), "--repo", slug(repo), "--json", "number,url,state",
+  }, repo.root, false, nil, core().long)
+  return normalise_pr(decode(result.stdout))
+end
+
 return M
