@@ -24,4 +24,27 @@ T.case("edits made during the move stay in the buffer, unsaved", function()
   assert(table.concat(T.messages, "\n"):find("Kept unsaved changes", 1, true), "The user must be told")
 end)
 
+T.case("a failing buffer update during rename reports a warning and still updates other buffers", function()
+  local repo2 = T.create_repository("repo2", { ["README.md"] = { "# repo2" }, ["other.txt"] = { "other" } })
+  local ws, task = T.prepare(repo2, "First title")
+  vim.cmd.edit(vim.fn.fnameescape(ws.path .. "/README.md"))
+  local readme = vim.api.nvim_get_current_buf()
+  vim.cmd.edit(vim.fn.fnameescape(ws.path .. "/other.txt"))
+  local other = vim.api.nvim_get_current_buf()
+  -- Pre-create a buffer already named after the destination of README.md so renaming readme raises E95.
+  local expected_path = vim.fs.dirname(ws.path) .. "/1-second-title"
+  local blocker = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(blocker, expected_path .. "/README.md")
+  T.messages = {}
+  tasks.update(vim.tbl_extend("force", task, { task_root = repo2.root }), "Second title", "")
+  T.await(function() core.refresh(ws) end)
+  assert(ws.path == expected_path, "The worktree must move: " .. ws.path)
+  assert(T.notified("Cannot update the buffer of " .. expected_path .. "/README.md"),
+    "A failed buffer update must warn: " .. table.concat(T.messages, "\n"))
+  assert(vim.api.nvim_buf_get_name(other) == expected_path .. "/other.txt",
+    "Other buffers must still update to the new worktree path")
+  assert(vim.api.nvim_buf_get_name(readme) ~= expected_path .. "/README.md",
+    "The blocked buffer stays on its old name")
+end)
+
 T.done("regression #68: worktree renames keep unsaved edits")
