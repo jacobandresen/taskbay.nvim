@@ -299,4 +299,50 @@ T.case("hardening: sync_prs works with 0 GitHub issues and survives transient gh
   assert(ws.finished and ws.pr.state == "merged" and core.status(ws) == "finished")
 end)
 
+T.case("hardening: fork PRs, other-host issues, PR lookup by branch, and untracked remotes", function()
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = true, finish_mode = "pr" })
+  local function finish(ws)
+    T.choose({ { match = "Finish", answer = "Commit, push and open PR" } })
+    T.await(function() core.finish(ws) end)
+  end
+
+  -- No branch tracks a remote and the only remote is not named origin: push goes to that remote.
+  assert(vim.system({ "git", "-C", root, "remote", "rename", "origin", "upstream" }):wait().code == 0)
+  assert(vim.system({ "git", "-C", root, "config", "--unset", "branch.main.remote" }):wait().code == 0)
+  local ok, err = pcall(function()
+    local ws = T.prepare(repository, "Fork named branch")
+    local meta = tasks.get_meta(ws)
+    meta.origin = "ghe.example.com/octo/project#7"
+    tasks.set_meta(ws, meta)
+    -- A fork's open PR from a branch with the same name is not this task's PR.
+    local st = read_gh_state()
+    st.prs["90"] = {
+      number = 90, title = "Fork", body = "", state = "OPEN", headRefName = ws.branch, baseRefName = "main",
+      isCrossRepository = true, url = "https://github.com/octo/project/pull/90",
+    }
+    write_gh_state(st)
+    core.open(ws)
+    T.write(ws.path .. "/fork.txt", { "1" })
+    finish(ws)
+    local own = ws.pr.number
+    assert(own ~= 90, "Must not adopt the fork's PR")
+    assert(vim.system({ "git", "-C", origin, "rev-parse", "--verify", ws.branch }):wait().code == 0,
+      "Branch must be pushed to the sole remote")
+    -- An issue on another host cannot be closed from this PR.
+    assert(not read_gh_state().prs[tostring(own)].body:find("Closes", 1, true), read_gh_state().prs[tostring(own)].body)
+
+    -- Without a saved PR number, finishing again finds the task's own PR by branch name.
+    ws.pr = nil
+    core.save(ws)
+    core.open(ws)
+    T.write(ws.path .. "/fork.txt", { "2" })
+    local before_count = #vim.tbl_keys(read_gh_state().prs)
+    finish(ws)
+    assert(ws.pr.number == own and #vim.tbl_keys(read_gh_state().prs) == before_count, vim.inspect(ws.pr))
+  end)
+  vim.system({ "git", "-C", root, "remote", "rename", "upstream", "origin" }):wait()
+  vim.system({ "git", "-C", root, "branch", "--set-upstream-to", "origin/main", "main" }):wait()
+  assert(ok, err)
+end)
+
 T.done("regression #83: GitHub PR finish and sync")
