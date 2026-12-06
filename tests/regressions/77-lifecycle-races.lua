@@ -6,11 +6,8 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
 local core, tasks, ui = require("taskbay.core"), require("taskbay.store"), require("taskbay.ui")
 local repository = T.create_repository("repo")
 _G.LazyVim = { root = function() return repository.root end }
-local function prepare(title)
-  local task = tasks.create(repository, title)
-  return T.await(function() return core.prepare(repository, task, "main", true) end)
-end
-local function said(text) return table.concat(T.messages, "\n"):find(text, 1, true) ~= nil end
+local function prepare(title) return (T.prepare(repository, title)) end
+local function said(text) return T.notified(text) end
 
 T.case("a save keeps the session another editor recorded meanwhile, and a start resumes it", function()
   local workspace = prepare("Two editors")
@@ -78,7 +75,7 @@ T.case("an agent that exits before reporting leaves the task unstarted", functio
   T.await(function() core.start(workspace) end)
   local job = core.jobs[workspace.id]
   assert(vim.wait(5000, function() return job.exited end, 10))
-  vim.wait(100, function() return false end)
+  T.sleep(100)
   T.configure({ pi = pi })
   assert(not workspace.started and not T.saved(workspace).started, "p must send the prompt again")
 end)

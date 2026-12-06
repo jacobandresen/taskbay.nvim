@@ -27,7 +27,10 @@ T.case("local tasks keep the / marker", function()
 end)
 
 T.case("long titles are clipped with an ellipsis", function()
+  local columns = vim.o.columns
+  vim.o.columns = 46
   local text = label({ title = "A very long task title that keeps going on and on" })
+  vim.o.columns = columns
   assert(text:find("repo#42 A very long task title that…", 1, true), text)
   assert(not text:find("on and on", 1, true), text)
 end)
@@ -36,3 +39,5 @@ T.case("a missing title falls back to task-<number>", function()
   local text = label({ title = "  " })
   assert(text:find("repo#42 task-42", 1, true), text)
 end)
+
+T.done("regression #51: tab titles")

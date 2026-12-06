@@ -14,12 +14,35 @@ H.run("regression #25: F6 hides the standalone agent terminal", function()
   lua([[
     local bin, file = ...
     vim.env.PATH = bin .. ":" .. vim.env.PATH
+    -- Even when Snacks' own terminal auto_insert is off, entering the standalone agent enters input.
+    Snacks.config.terminal = { auto_insert = false, start_insert = false }
     vim.cmd.edit(vim.fn.fnameescape(file))
     require("taskbay.terminal").toggle()
     _G.agent_buf = vim.api.nvim_get_current_buf()
   ]], H.temp .. "/standalone-bin", H.repo .. "/README.md")
   assert(lua("return vim.bo[agent_buf].buftype") == "terminal", "The agent terminal must open")
   wait_for("Terminal input", "return vim.fn.mode() == 't'")
+  -- Leaving to code and re-entering via window keys or Space a p lands back in terminal input.
+  keys("<C-\\><C-n><C-w>h")
+  wait_for("In code window", "return vim.api.nvim_get_current_buf() ~= agent_buf and vim.fn.mode() == 'n'")
+  keys("<C-w>l")
+  wait_for("Window keys into standalone agent must enter terminal input",
+    "return vim.api.nvim_get_current_buf() == agent_buf and vim.fn.mode() == 't'")
+  keys("<C-\\><C-n><C-w>h")
+  wait_for("Back in code", "return vim.api.nvim_get_current_buf() ~= agent_buf and vim.fn.mode() == 'n'")
+  keys("<Space>ap")
+  wait_for("Space a p into standalone agent must enter terminal input",
+    "return vim.api.nvim_get_current_buf() == agent_buf and vim.fn.mode() == 't'")
+  -- Closing a float over Normal-mode standalone agent keeps Normal mode.
+  keys("<C-\\><C-n><Space>aw")
+  wait_for("Panel open", "return e2e.float_lines('Tasks') ~= nil")
+  keys("q")
+  wait_for("Closing panel keeps standalone agent in Normal mode",
+    "return vim.api.nvim_get_current_buf() == agent_buf and e2e.float_lines('Tasks') == nil")
+  vim.wait(150)
+  assert(lua("return vim.fn.mode() == 'n'"), "Closing a float must not force Normal-mode standalone agent into input")
+  keys("i")
+  wait_for("Back in terminal input", "return vim.fn.mode() == 't'")
   keys("<F6>")
   wait_for("F6 must hide the agent terminal", "return #vim.fn.win_findbuf(agent_buf) == 0")
   assert(lua("return #Snacks.terminal.list()") == 1, "F6 must not start a second agent")

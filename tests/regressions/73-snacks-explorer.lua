@@ -2,8 +2,7 @@
 -- window: with a code window beside the agent, and with the agent alone in its tab.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-73" })
 local core = require("taskbay.core")
-T.snacks()
-Snacks.setup({ picker = { enabled = true }, explorer = { enabled = true }, notifier = { enabled = false } })
+T.snacks(true)
 core.setup()
 local repository = T.create_repository("repo")
 local readme = repository.root .. "/README.md"
@@ -24,7 +23,7 @@ local function pick_readme(agent)
   picker.main = agent -- the window the explorer came from: the agent
   picker:action("confirm")
   vim.wait(3000, function() return vim.api.nvim_buf_get_name(0) == readme end, 10) -- slower under coverage tracing
-  vim.wait(100, function() return false end) -- the guard settles
+  T.sleep(100) -- the guard settles
   local focused = vim.api.nvim_buf_get_name(0)
   picker:close()
   return focused
@@ -49,20 +48,15 @@ end
 
 T.case("a file opened over the standalone agent alone in its tab gets a window beside it", function()
   vim.cmd.tabnew()
-  local bin = T.temp .. "/bin"
-  vim.fn.mkdir(bin, "p")
-  vim.fn.writefile({ "#!/bin/sh", "exec sleep 300" }, bin .. "/pi")
-  vim.uv.fs_chmod(bin .. "/pi", 493)
-  vim.env.PATH = bin .. ":" .. vim.env.PATH
-  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { pi = { cmd = "pi" } })
+  T.idle_agent()
   vim.cmd.edit(vim.fn.fnameescape(readme))
   require("taskbay.terminal").toggle()
   local agent, agent_buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
-  vim.wait(100, function() return false end)
+  T.sleep(100)
   vim.cmd.stopinsert()
   vim.cmd.only() -- Snacks' own window, now without a file window to move files to
   vim.cmd.edit(vim.fn.fnameescape(readme))
-  vim.wait(300, function() return false end)
+  T.sleep(300)
   assert(vim.api.nvim_win_is_valid(agent) and vim.api.nvim_win_get_buf(agent) == agent_buf,
     "The standalone agent must keep its window")
   assert(#vim.fn.win_findbuf(vim.fn.bufnr(readme)) == 1, "The file must open beside it")

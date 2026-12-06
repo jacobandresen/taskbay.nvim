@@ -3,10 +3,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
 local core, tasks = require("taskbay.core"), require("taskbay.store")
 local repository = T.create_repository("repo")
 _G.LazyVim = { root = function() return repository.root end }
-local function prepare(title)
-  local task = tasks.create(repository, title)
-  return T.await(function() return core.prepare(repository, task, "main", true) end)
-end
+local function prepare(title) return (T.prepare(repository, title)) end
 
 for _, action in ipairs({ "finish", "delete", "restart" }) do
   T.case(action .. " refuses", function()

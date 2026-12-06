@@ -7,11 +7,8 @@ core.setup()
 local repository = T.create_repository("repo")
 local root = core.real(repository.root)
 vim.cmd.cd(vim.fn.fnameescape(root))
-local function prepare(title)
-  local task = tasks.create(repository, title)
-  return T.await(function() return core.prepare(repository, task, "main", true) end)
-end
-local function settle() vim.wait(50, function() return false end) end
+local function prepare(title) return (T.prepare(repository, title)) end
+local settle = T.sleep
 local workspace = prepare("Main tab")
 
 T.case("closing the main tab reopens it first, in the main checkout", function()
@@ -28,12 +25,7 @@ end)
 
 T.case("the main tab's agent works in the main checkout, also for a task's file", function()
   vim.api.nvim_set_current_tabpage(core.main_tab())
-  local bin = T.temp .. "/bin"
-  vim.fn.mkdir(bin, "p")
-  vim.fn.writefile({ "#!/bin/sh", "exec sleep 300" }, bin .. "/pi")
-  vim.uv.fs_chmod(bin .. "/pi", 493)
-  vim.env.PATH = bin .. ":" .. vim.env.PATH
-  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { pi = { cmd = "pi" } })
+  T.idle_agent()
   vim.cmd.edit(vim.fn.fnameescape(workspace.path .. "/README.md"))
   require("taskbay.terminal").toggle()
   local term = vim.b.snacks_terminal

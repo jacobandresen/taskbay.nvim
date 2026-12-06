@@ -12,7 +12,7 @@ local workspace = {
 core.workspaces[workspace.id] = workspace
 local readme = repository.root .. "/README.md"
 -- The guard runs once the command that changed the window has finished.
-local function settle() vim.wait(50, function() return false end) end
+local settle = T.sleep
 
 T.case("picked files open in the task window, not over the agent", function()
   core.open(workspace)

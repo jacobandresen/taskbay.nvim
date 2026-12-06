@@ -57,6 +57,13 @@ function T.create_repository(name, files)
   return { root = root, common = root .. "/.git", source = "local", repo = name, host = "local" }
 end
 
+-- Write a local task titled title in repository and prepare its worktree (branched from main;
+-- an existing branch of the task is adopted). Returns the workspace and the task.
+function T.prepare(repository, title)
+  local task = require("taskbay.store").create(repository, title)
+  return T.await(function() return core.prepare(repository, task, "main", true) end), task
+end
+
 -- Write a named layout from tests/fixtures/hostile.lua into the repository's .tasks/ directory.
 function T.write_tasks(repository, layout)
   local files = assert(dofile(dir .. "/fixtures/hostile.lua").tasks[layout], "No task layout " .. layout)
@@ -105,6 +112,9 @@ function T.reported(fn, text, timeout)
   assert(T.notified(text, first), "Expected a message containing " .. text .. "; got:\n"
     .. table.concat(vim.list_slice(T.messages, first), "\n"))
 end
+
+-- Let scheduled callbacks and timers run for ms (default 50) milliseconds.
+function T.sleep(ms) vim.wait(ms or 50, function() return false end) end
 
 -- Dialogs -----------------------------------------------------------------------------------
 
@@ -211,6 +221,17 @@ function T.faults(commands)
   return wrappers
 end
 
+-- Put a "pi" that only sleeps first on PATH and configure it as the agent: a standalone agent
+-- terminal then stays open without doing anything.
+function T.idle_agent()
+  local bin = T.temp .. "/bin"
+  vim.fn.mkdir(bin, "p")
+  vim.fn.writefile({ "#!/bin/sh", "exec sleep 300" }, bin .. "/pi")
+  assert(uv.fs_chmod(bin .. "/pi", 493))
+  if not vim.startswith(vim.env.PATH, bin .. ":") then vim.env.PATH = bin .. ":" .. vim.env.PATH end
+  T.configure({ pi = { cmd = "pi" } })
+end
+
 -- Every byte the pi stand-in received on its terminal input for this workspace.
 function T.received(workspace)
   local path = core.directory(workspace) .. "/paste.txt"
@@ -223,14 +244,36 @@ end
 
 -- Snacks --------------------------------------------------------------------------------------
 
--- Load snacks.nvim (TASKBAY_SNACKS, else lazy.nvim's checkout) with the picker enabled.
-function T.snacks()
+-- Load snacks.nvim (TASKBAY_SNACKS, else lazy.nvim's checkout) with the picker enabled, and its
+-- explorer when explorer is true.
+function T.snacks(explorer)
   local path = vim.env.TASKBAY_SNACKS or (vim.fn.stdpath("data") .. "/lazy/snacks.nvim")
   assert(uv.fs_stat(path), "snacks.nvim not found at " .. path .. "; set TASKBAY_SNACKS")
   vim.opt.rtp:append(path)
   _G.Snacks = require("snacks")
-  Snacks.setup({ picker = { enabled = true }, notifier = { enabled = false } })
+  Snacks.setup({ picker = { enabled = true }, explorer = { enabled = explorer == true }, notifier = { enabled = false } })
   return Snacks
+end
+
+-- Open a Snacks explorer at cwd on the current tab and wait until it lists files.
+function T.explorer(cwd)
+  local picker = Snacks.explorer({ cwd = cwd })
+  assert(vim.wait(3000, function() return picker.list.win.win ~= nil and #picker:items() > 0 end, 10),
+    "The explorer must open and list files")
+  T.sleep(100)
+  return picker
+end
+
+-- The files an explorer lists; a file listed twice fails the test.
+function T.explorer_files(picker)
+  local files, seen = {}, {}
+  for _, item in ipairs(picker:items()) do
+    if item.file then
+      assert(not seen[item.file], "Duplicate explorer item: " .. item.file)
+      seen[item.file], files[#files + 1] = true, item.file
+    end
+  end
+  return files
 end
 
 -- Running -------------------------------------------------------------------------------------

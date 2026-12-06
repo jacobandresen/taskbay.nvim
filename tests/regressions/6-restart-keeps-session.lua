@@ -3,10 +3,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
 local core, tasks = require("taskbay.core"), require("taskbay.store")
 local repository = T.create_repository("repo")
 _G.LazyVim = { root = function() return repository.root end }
-local function prepare(title)
-  local task = tasks.create(repository, title)
-  return T.await(function() return core.prepare(repository, task, "main", true) end)
-end
+local function prepare(title) return (T.prepare(repository, title)) end
 
 T.case("restart at the agent limit keeps the session", function()
   T.configure({ max_agents = 1 })

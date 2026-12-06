@@ -9,9 +9,106 @@ local opening = false
 local left_float = false
 
 local function floating(win) return vim.api.nvim_win_get_config(win).relative ~= "" end
+M.floating = floating
 local function tcd(path) vim.api.nvim_cmd({ cmd = "tcd", args = { path }, magic = { file = false } }, {}) end -- a literal path
 local function notify(message, level) vim.notify(message, level or vim.log.levels.ERROR, { title = "Taskbay" }) end
 M.notify = notify
+-- LazyVim caches the root of each buffer: a new task tab or a moved worktree makes it stale.
+local function forget_roots()
+  if _G.LazyVim and type(LazyVim.root) == "table" then LazyVim.root.cache = {} end
+end
+
+-- Name buf after path (a literal path) without making its old name the alternate file.
+function M.rename_buffer(buf, path)
+  vim.api.nvim_buf_call(buf, function() vim.cmd("silent keepalt file " .. vim.fn.fnameescape(path)) end)
+end
+
+-- A task's short reference: "repo/3" for a local task, "repo#3" for an issue; short drops the
+-- repository's owner ("owner/repo#3" reads "repo#3").
+function M.ref(workspace, short)
+  local repo = short and vim.fs.basename(workspace.repo) or workspace.repo
+  return repo .. (workspace.source == "local" and "/" or "#") .. workspace.number
+end
+
+local scoped_explorers = setmetatable({}, { __mode = "k" })
+local function explorers(current_only)
+  if not (_G.Snacks and Snacks.picker and Snacks.picker.get) then return {} end
+  return Snacks.picker.get({ source = "explorer", tab = current_only })
+end
+
+-- Snacks' explorer updates its cwd on every DirChanged without checking whether the change happened
+-- on its own tab or during a tab switch: switching to a task tab hijacks the main tab's explorer to
+-- the worktree, and switching back runs find() twice (DirChanged + TabEnter), duplicating every row.
+local function scope_explorers()
+  for _, picker in ipairs(explorers(false)) do
+    local augroup = picker.list and picker.list.win and picker.list.win.augroup
+    if augroup and not scoped_explorers[picker] then
+      scoped_explorers[picker] = true
+      vim.api.nvim_clear_autocmds({ group = augroup, event = { "DirChanged", "TabEnter" } })
+      vim.api.nvim_create_autocmd("DirChanged", {
+        group = augroup,
+        callback = function(event)
+          if picker.closed or vim.v.event.changed_window or not picker:on_current_tab() then return end
+          local dir = M.real(event.file)
+          local workspace = M.current()
+          if workspace and not M.inside(dir, workspace.path) then return end
+          if not workspace and vim.api.nvim_get_current_tabpage() == M.main_tab() then dir = M.home(dir) end
+          picker:set_cwd(dir)
+          picker:find()
+        end,
+      })
+      vim.api.nvim_create_autocmd("TabEnter", {
+        group = augroup,
+        callback = function()
+          if not picker.closed and picker:on_current_tab() then require("snacks.explorer.actions").update(picker) end
+        end,
+      })
+      -- Overlapping find() calls (e.g. TabEnter + WinEnter/BufEnter follow_file) append into the
+      -- same finder.items table in Snacks, duplicating every row: serialize while a find runs.
+      local find, pending = picker.find, nil
+      picker.find = function(self, opts)
+        if self.finder.task:running() then
+          pending = opts or {}
+          return
+        end
+        find(self, opts)
+        if self.finder.task:running() then
+          self.finder.task:on("done", vim.schedule_wrap(function()
+            local next_opts = pending
+            pending = nil
+            if next_opts and not self.closed then self:find(next_opts) end
+          end))
+        end
+      end
+    end
+  end
+end
+
+-- Keep the current tab's directory and open Snacks explorer(s) scoped to its branch: a task tab
+-- stays in its worktree, and the main tab never shows a task's worktree.
+local function sync_tab()
+  scope_explorers()
+  local workspace = M.current()
+  local main = not workspace and vim.api.nvim_get_current_tabpage() == M.main_tab()
+  if main then
+    local cwd = uv.fs_realpath(vim.fn.getcwd())
+    local home = cwd and M.home(cwd)
+    if home and home ~= cwd then tcd(home) end
+  end
+  for _, picker in ipairs(explorers(true)) do
+    local cwd, target = picker:cwd(), nil
+    if workspace then
+      if not uv.fs_stat(cwd) or not M.inside(cwd, workspace.path) then target = workspace.path end
+    elseif main and uv.fs_stat(cwd) then
+      local home = M.home(cwd)
+      if home ~= M.real(cwd) then target = home end
+    end
+    if target then
+      picker:set_cwd(target)
+      require("snacks.explorer.tree"):refresh(target)
+    end
+  end
+end
 
 -- Keys taskbay maps (setup) and names in its hints; settings.keys overrides any of them.
 local default_keys = {
@@ -218,6 +315,16 @@ function M.inside(path, root)
   return path == root or path:sub(1, #root + 1) == root .. "/"
 end
 
+-- Whether the name (as given, not resolved) is root or below it.
+local function under(name, root) return name == root or name:sub(1, #root + 1) == root .. "/" end
+
+-- The file buffers (buftype "") named under root, loaded or not.
+local function file_buffers(root)
+  return vim.tbl_filter(function(buf)
+    return vim.bo[buf].buftype == "" and under(vim.api.nvim_buf_get_name(buf), root)
+  end, vim.api.nvim_list_bufs())
+end
+
 function M.current() return M.workspaces[vim.t.taskbay_workspace or ""] end
 
 -- The workspaces of a task (one per repository it was started in).
@@ -263,14 +370,16 @@ end
 -- The branch checked out in dir (its short commit when detached); nil outside Git. Asked of Git
 -- (a reftable repository's HEAD file names no branch) and kept two seconds: the tabline asks often.
 local branches = {}
+-- Git's trimmed output in dir, waited for: for redraws and checks outside task(). nil when it fails;
+-- raises when git cannot run at all.
+local function git_now(dir, ...)
+  local result = vim.system({ "git", "-C", dir, ... }, { text = true }):wait()
+  return result.code == 0 and vim.trim(result.stdout) or nil
+end
 function M.branch(dir)
   local cached = branches[dir]
   if cached and uv.now() - cached.at < 2000 then return cached.name end
-  local function ask(...)
-    local result = vim.system({ "git", "-C", dir, ... }, { text = true }):wait()
-    return result.code == 0 and vim.trim(result.stdout) or nil
-  end
-  local name = ask("symbolic-ref", "--short", "-q", "HEAD") or ask("rev-parse", "--short", "HEAD")
+  local name = git_now(dir, "symbolic-ref", "--short", "-q", "HEAD") or git_now(dir, "rev-parse", "--short", "HEAD")
   branches[dir] = { name = name, at = uv.now() }
   return name
 end
@@ -287,6 +396,7 @@ local function restore_main_tab()
   local workspace = M.current()
   local path = workspace and (M.main_checkout(workspace.common) or workspace.task_root) or vim.fn.getcwd(-1, -1)
   local back = vim.api.nvim_get_current_tabpage()
+  scope_explorers()
   opening = true
   vim.cmd("0tabnew")
   tcd(path)
@@ -295,12 +405,12 @@ local function restore_main_tab()
 end
 
 -- Where the user works: the task tab's worktree, else LazyVim's root when LazyVim is
--- loaded, else the buffer's Git root, else the working directory.
+-- loaded, else the buffer's Git root, else the working directory (never a task worktree on the main tab).
 function M.root()
   local workspace = M.current()
   if workspace then return workspace.path end
-  if _G.LazyVim then return LazyVim.root() end
-  return vim.fs.root(0, ".git") or vim.fn.getcwd()
+  local root = _G.LazyVim and LazyVim.root() or vim.fs.root(0, ".git") or vim.fn.getcwd()
+  return vim.api.nvim_get_current_tabpage() == M.main_tab() and M.home(root) or root
 end
 
 -- text hard-wrapped to fit a notification: snacks.nvim draws them unwrapped and at most 40%
@@ -350,8 +460,8 @@ function M.scope(path)
     path = ok and root or vim.fn.getcwd()
   end
   local function toplevel(dir)
-    local result = vim.system({ "git", "-C", dir, "rev-parse", "--show-toplevel" }, { text = true }):wait()
-    return result.code == 0 and M.real(vim.trim(result.stdout)) or nil
+    local top = git_now(dir, "rev-parse", "--show-toplevel")
+    return top and M.real(top)
   end
   local function home(p) return vim.fn.fnamemodify(p, ":~") end
   local found, root = pcall(toplevel, path)
@@ -726,6 +836,16 @@ function M.winbar(buf, text)
   vim.api.nvim_create_autocmd("BufWinLeave", { group = group, buffer = buf, callback = function() vim.opt_local.winbar = nil end })
 end
 
+-- A window of tab (default: the current one), other than except, for files: not a float, terminal,
+-- quickfix list, explorer sidebar or preview; the task tab's placeholder (snacks_main) and task/fields
+-- buffers (acwrite) count.
+local function codeable(win)
+  local buf = vim.api.nvim_win_get_buf(win)
+  local bt = vim.bo[buf].buftype
+  return not floating(win) and not vim.wo[win].winfixbuf and not vim.wo[win].previewwindow
+    and (bt == "" or bt == "acwrite" or vim.b[buf].snacks_main)
+end
+
 function M.open(workspace)
   local tab = tabs_of(workspace)[1]
   if tab then
@@ -733,17 +853,18 @@ function M.open(workspace)
     vim.api.nvim_set_current_tabpage(tab)
     opening = false
     -- The code window last used there, else the first one.
-    local function code(win) return not floating(win) and vim.bo[vim.api.nvim_win_get_buf(win)].buftype ~= "terminal" end
     local win = vim.api.nvim_tabpage_get_win(tab)
-    win = code(win) and win or vim.iter(vim.api.nvim_tabpage_list_wins(tab)):find(code)
+    win = codeable(win) and win or vim.iter(vim.api.nvim_tabpage_list_wins(tab)):find(codeable)
     if win then vim.api.nvim_set_current_win(win) end
     return
   end
   assert(uv.fs_stat(workspace.path), "Worktree is missing: " .. workspace.path)
+  scope_explorers()
   vim.cmd("$tabnew") -- task tabs keep the order they were opened in
   vim.t.taskbay_workspace = workspace.id
   require("taskbay.ui").tabs()
   tcd(workspace.path)
+  forget_roots()
   local buf = vim.api.nvim_get_current_buf()
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].bufhidden = "wipe"
@@ -751,8 +872,7 @@ function M.open(workspace)
   vim.bo[buf].filetype = "markdown"
   -- Pickers and explorers (Snacks) open files here rather than over the agent terminal.
   vim.b[buf].snacks_main = true
-  local ref = workspace.repo .. (workspace.source == "local" and "/" or "#") .. workspace.number
-  local lines = { "# " .. ref .. ": " .. workspace.title, "" }
+  local lines = { "# " .. M.ref(workspace) .. ": " .. workspace.title, "" }
   if workspace.url and workspace.url ~= "" then
     lines[#lines + 1] = workspace.url
     lines[#lines + 1] = ""
@@ -884,21 +1004,13 @@ end
 --   * an agent shows in one window at a time, and a tab shows at most one agent.
 local function is_agent(buf) return vim.api.nvim_buf_is_valid(buf) and vim.b[buf].taskbay_agent == true end
 
--- A window of tab (default: the current one), other than except, for files: not a float, terminal,
--- quickfix list, explorer sidebar or preview; the task tab's placeholder (snacks_main) counts.
-local function codeable(win)
-  local buf = vim.api.nvim_win_get_buf(win)
-  return not floating(win) and not vim.wo[win].winfixbuf and not vim.wo[win].previewwindow
-    and (vim.bo[buf].buftype == "" or vim.b[buf].snacks_main)
-end
-
 local function code_window(tab, except)
   return vim.iter(vim.api.nvim_tabpage_list_wins(tab or 0)):find(function(win) return win ~= except and codeable(win) end)
 end
 
--- Enter a window for code: the current one unless it shows a terminal, else another, else a new split.
+-- Enter a window for code: the current one if codeable, else another, else a new split.
 function M.code_window()
-  if vim.bo.buftype == "terminal" or vim.wo.winfixbuf then
+  if not codeable(0) then
     local win = code_window()
     if win then vim.api.nvim_set_current_win(win) else vim.cmd("topleft vnew") end
     vim.cmd.stopinsert()
@@ -969,8 +1081,7 @@ function M.show(workspace)
     vim.wo.number, vim.wo.relativenumber, vim.wo.signcolumn = false, false, "no"
   end
   -- Short enough for a narrow agent window; the tabline has the title.
-  M.winbar(job.buf, " \u{f085} " .. M.agent().title .. " " .. vim.fs.basename(workspace.repo)
-    .. (workspace.source == "local" and "/" or "#") .. workspace.number .. " ")
+  M.winbar(job.buf, " \u{f085} " .. M.agent().title .. " " .. M.ref(workspace, true) .. " ")
   -- Registered here too: called from an autocommand (TabEnter), the window change fires none.
   local shown = vim.api.nvim_get_current_win()
   vim.w[shown].taskbay_agent = job.buf
@@ -1062,6 +1173,36 @@ local function adopt_terminal_windows(previous, job)
   vim.api.nvim_buf_delete(previous.buf, { force = true })
 end
 
+-- Entering an agent's window by any route (window keys, a mouse click, a picker closing) lands in
+-- its input line rather than in Terminal-Normal mode. Closing a float (the panel, a picker)
+-- returns to the mode the agent had. Scheduled, so code that only passes through the window leaves
+-- no insert mode behind; a mode change meanwhile (Ctrl-\ Ctrl-n typed ahead) still wins.
+function M.attach_input(buf, alive)
+  local group = M.buffer_group("taskbay_input_", buf)
+  local changes = 0
+  vim.api.nvim_create_autocmd({ "TermEnter", "TermLeave" }, {
+    group = group,
+    buffer = buf,
+    callback = function() changes = changes + 1 end,
+  })
+  vim.api.nvim_create_autocmd("WinEnter", {
+    group = group,
+    buffer = buf,
+    callback = function()
+      -- A float opening enters its window while it still shows this buffer: only real windows count.
+      local win = vim.api.nvim_get_current_win()
+      if left_float or floating(win) then return end
+      local before = changes
+      vim.schedule(function()
+        if vim.api.nvim_get_current_win() == win and vim.api.nvim_win_get_buf(win) == buf and alive()
+          and changes == before and vim.fn.mode() == "n" then
+          vim.cmd.startinsert()
+        end
+      end)
+    end,
+  })
+end
+
 function M.start(workspace, issue)
   assert(not M.quitting, "Taskbay is quitting; no agent starts")
   settle_rename(workspace)
@@ -1123,30 +1264,7 @@ function M.start(workspace, issue)
   vim.b[buf].taskbay_agent = true
   local job = { buf = buf, run = run, activity = "starting", argv = argv }
   M.jobs[workspace.id] = job
-  -- Entering the agent's window by any route (window keys, a mouse click, a picker closing) lands
-  -- in its input line rather than in Terminal-Normal mode. Closing a float (the panel, a picker)
-  -- returns to the mode the agent had. Scheduled, so code that only passes through the window leaves
-  -- no insert mode behind; a mode change meanwhile (Ctrl-\ Ctrl-n typed ahead) still wins.
-  job.mode_changes = 0
-  vim.api.nvim_create_autocmd({ "TermEnter", "TermLeave" }, {
-    buffer = buf,
-    callback = function() job.mode_changes = job.mode_changes + 1 end,
-  })
-  vim.api.nvim_create_autocmd("WinEnter", {
-    buffer = buf,
-    callback = function()
-      -- A float opening enters its window while it still shows this buffer: only real windows count.
-      local win = vim.api.nvim_get_current_win()
-      if left_float or floating(win) then return end
-      local changes = job.mode_changes
-      vim.schedule(function()
-        if vim.api.nvim_get_current_win() == win and vim.api.nvim_win_get_buf(win) == buf and not job.exited
-          and job.mode_changes == changes and vim.fn.mode() == "n" then
-          vim.cmd.startinsert()
-        end
-      end)
-    end,
-  })
+  M.attach_input(buf, function() return not job.exited end)
   local status_file = directory(workspace) .. "/" .. run .. ".json"
   local function fail(message)
     close_watcher(job)
@@ -1295,6 +1413,15 @@ local function reload_merged(root, names)
       end
     end
   end
+  local open = explorers(false)
+  if #open > 0 then
+    require("snacks.explorer.tree"):refresh(root)
+    for _, picker in ipairs(open) do
+      if uv.fs_stat(picker:cwd()) and M.inside(picker:cwd(), root) and picker:on_current_tab() then
+        require("snacks.explorer.actions").update(picker, { refresh = true })
+      end
+    end
+  end
 end
 
 -- Finish a task: stop the agent if it is still running, commit whatever the agent left
@@ -1410,6 +1537,13 @@ function M.delete(workspace)
   local missing_worktree = not uv.fs_stat(workspace.path)
   -- Every check runs before anything changes, so a refused delete leaves the agent running.
   local owned_bufs = collect_task_buffers(workspace)
+  local worktree_bufs = {}
+  for _, buf in ipairs(file_buffers(workspace.path)) do
+    if vim.api.nvim_buf_is_loaded(buf) then
+      assert(not vim.bo[buf].modified, "Save or discard modified files before deleting " .. tasks.label(workspace))
+      worktree_bufs[#worktree_bufs + 1] = buf
+    end
+  end
   local doomed = tabs_of(workspace)
   for _, tab in ipairs(doomed) do
     for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
@@ -1427,8 +1561,7 @@ function M.delete(workspace)
   restore_main_tab() -- Neovim cannot close its last tab
   for _, tab in ipairs(doomed) do
     if vim.api.nvim_tabpage_is_valid(tab) then
-      vim.api.nvim_set_current_tabpage(tab)
-      vim.cmd("tabclose!")
+      vim.api.nvim_cmd({ cmd = "tabclose", bang = true, range = { vim.api.nvim_tabpage_get_number(tab) } }, {})
     end
   end
   local root = assert(workspace.task_root, "Local task repository is missing")
@@ -1449,6 +1582,7 @@ function M.delete(workspace)
   tasks.delete(workspace)
   workspace.deleted = true
   wipe_buffers(owned_bufs)
+  wipe_buffers(worktree_bufs)
   assert(vim.fn.delete(directory(workspace), "rf") == 0, "Cannot remove workspace state: " .. directory(workspace))
   if job then
     close_watcher(job)
@@ -1595,8 +1729,6 @@ local function refresh_local(workspace)
   end
 end
 
-local function under(name, root) return name == root or name:sub(1, #root + 1) == root .. "/" end
-
 -- Point the saved agent session at the moved worktree: pi resumes in its header's cwd.
 local function move_session(workspace, old_path)
   local file = workspace.session_file
@@ -1618,25 +1750,27 @@ end
 local renaming = false
 function M.rename(workspace)
   -- Only Taskbay's own <repo>-worktrees/ entries; adopted worktrees elsewhere keep their place.
-  if renaming or workspace.busy
+  if renaming or workspace.busy or workspace.deleted
     or not vim.fs.basename(vim.fs.dirname(workspace.path)):find("%-worktrees$")
     or not uv.fs_stat(workspace.path) then
     return
   end
   local job = M.jobs[workspace.id]
-  if (job and not job.exited) or external(workspace) or not pcall(M.validate, workspace) then return end
+  if (job and not job.exited) or external(workspace) then return end
   local old_path, old_branch = workspace.path, workspace.branch
   local function busy()
-    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-      local loaded = vim.api.nvim_buf_is_loaded(buf)
-      if loaded and vim.bo[buf].modified and under(vim.api.nvim_buf_get_name(buf), old_path) then return true end
+    if workspace.busy or workspace.deleted then return true end
+    for _, buf in ipairs(file_buffers(old_path)) do
+      if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified then return true end
     end
     local now = M.jobs[workspace.id]
     return now and not now.exited
   end
   if busy() then return end
+  -- Set before any yielding Git call (validate, worktrees) so start/finish/delete wait for it.
   renaming, workspace.renaming = true, true
   local ok, err = pcall(function()
+    if not pcall(M.validate, workspace) then return end
     local root
     for _, entry in ipairs(M.worktrees(old_path)) do root = root or entry.path end
     local path, branch = free_name(root, vim.fs.dirname(old_path), workspace, workspace.common, workspace)
@@ -1665,35 +1799,39 @@ function M.rename(workspace)
     for _, tab in ipairs(tabs_of(workspace)) do
       vim.api.nvim_win_call(vim.api.nvim_tabpage_get_win(tab), function() tcd(workspace.path) end)
     end
-    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-      local name = vim.api.nvim_buf_get_name(buf)
-      if vim.bo[buf].buftype == "" and under(name, old_path) then
-        vim.api.nvim_buf_call(buf, function()
-          local target = workspace.path .. name:sub(#old_path + 1)
-          vim.cmd("silent keepalt file " .. vim.fn.fnameescape(target))
-          if vim.api.nvim_buf_is_loaded(buf) and uv.fs_stat(target) then
-            -- Rewriting identical content clears the "not edited" state so plain :w keeps working.
-            -- When the file changed on disk (the agent edited it) the unmodified buffer is stale:
-            -- reload it rather than overwrite the agent's work.
-            local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-            local text = table.concat(lines, "\n") .. ((vim.bo[buf].eol and #lines > 0) and "\n" or "")
-            local fd = io.open(target, "rb")
-            local disk = fd and fd:read("*a")
-            if fd then fd:close() end
-            if disk == text and vim.bo[buf].fileformat == "unix" then
-              vim.cmd("silent noautocmd write!")
-            elseif vim.bo[buf].modified then
-              -- Edited while Git moved the worktree: keep the edits; the user saves them.
-              notify("Kept unsaved changes in " .. target .. "; :write! saves them over the moved file",
-                vim.log.levels.WARN)
-            else
-              vim.cmd("silent edit!")
-            end
-          end
-        end)
+    for _, picker in ipairs(explorers(false)) do
+      local cwd = picker:cwd()
+      if under(cwd, old_path) then picker:set_cwd(workspace.path .. cwd:sub(#old_path + 1)) end
+    end
+    -- Each buffer on its own: one that cannot be written must not leave the others on the old path.
+    for _, buf in ipairs(file_buffers(old_path)) do
+      local target = workspace.path .. vim.api.nvim_buf_get_name(buf):sub(#old_path + 1)
+      local followed, problem = pcall(vim.api.nvim_buf_call, buf, function()
+        M.rename_buffer(buf, target)
+        if not (vim.api.nvim_buf_is_loaded(buf) and uv.fs_stat(target)) then return end
+        -- Rewriting identical content clears the "not edited" state so plain :w keeps working.
+        -- When the file changed on disk (the agent edited it) the unmodified buffer is stale:
+        -- reload it rather than overwrite the agent's work.
+        local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+        local text = table.concat(lines, "\n") .. ((vim.bo[buf].eol and #lines > 0) and "\n" or "")
+        local fd = io.open(target, "rb")
+        local disk = fd and fd:read("*a")
+        if fd then fd:close() end
+        if disk == text and vim.bo[buf].fileformat == "unix" then
+          vim.cmd("silent noautocmd write!")
+        elseif vim.bo[buf].modified then
+          -- Edited while Git moved the worktree: keep the edits; the user saves them.
+          notify("Kept unsaved changes in " .. target .. "; :write! saves them over the moved file",
+            vim.log.levels.WARN)
+        else
+          vim.cmd("silent edit!")
+        end
+      end)
+      if not followed then
+        notify("Cannot update the buffer of " .. target .. ": " .. tostring(problem), vim.log.levels.WARN)
       end
     end
-    if _G.LazyVim and type(LazyVim.root) == "table" then LazyVim.root.cache = {} end
+    forget_roots()
     notify("Moved " .. tasks.label(workspace) .. "'s worktree to " .. workspace.path, vim.log.levels.INFO)
   end)
   renaming, workspace.renaming = false, nil
@@ -1782,17 +1920,27 @@ function M.setup()
   if _G.LazyVim and type(LazyVim.root) == "table" and LazyVim.root.detectors then
     LazyVim.root.detectors.taskbay = function()
       local workspace = M.current()
-      return workspace and { workspace.path } or {}
+      if workspace then return { workspace.path } end
+      if vim.api.nvim_get_current_tabpage() == M.main_tab() then
+        local root = vim.fs.root(0, ".git") or vim.fn.getcwd()
+        local home = M.home(root)
+        if home ~= root then return { home } end
+      end
+      return {}
     end
     local spec = vim.g.root_spec or { "lsp", { ".git", "lua" }, "cwd" }
     table.insert(spec, 1, "taskbay")
     vim.g.root_spec = spec
   end
+  sync_tab()
   -- Entering a task tab or returning from the agent re-counts the task's changed files.
   vim.api.nvim_create_autocmd({ "TabEnter", "TermLeave", "FocusGained" }, {
     group = group,
     callback = function(event)
-      if event.event == "TabEnter" and _G.LazyVim and type(LazyVim.root) == "table" then LazyVim.root.cache = {} end
+      if event.event == "TabEnter" then
+        forget_roots()
+        sync_tab()
+      end
       local workspace = M.current()
       if workspace then
         local job = M.jobs[workspace.id]
@@ -1801,6 +1949,12 @@ function M.setup()
       end
     end,
   })
+  vim.api.nvim_create_autocmd("FileType", {
+    group = group,
+    pattern = "snacks_picker_list",
+    callback = function() vim.schedule(scope_explorers) end,
+  })
+  vim.api.nvim_create_autocmd("TabLeave", { group = group, callback = scope_explorers })
   -- Scheduled: the command that changed the window (an :edit, a :split) finishes first. An agent
   -- entering a window marks it at once, so a file opened over it before then is still caught.
   vim.api.nvim_create_autocmd({ "BufWinEnter", "WinNew" }, {

@@ -285,7 +285,7 @@ local function reload_synced_buffer(old_path, target)
   local new_path = tasks.file(target)
   local editor = require("taskbay.editor")
   assert(editor.quietly(buf, function()
-    if new_path ~= old_path then vim.cmd("silent keepalt file " .. vim.fn.fnameescape(new_path)) end
+    if new_path ~= old_path then core.rename_buffer(buf, new_path) end
     vim.cmd("silent edit!")
   end))
   editor.retarget(buf, { task_file = target.task_file, title = target.title })
