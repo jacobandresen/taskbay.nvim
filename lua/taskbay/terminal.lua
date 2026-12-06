@@ -5,6 +5,14 @@ local core = require("taskbay.core")
 
 local function command() return core.agent().terminal() end
 
+-- Whether buf is a terminal whose process still runs (Snacks keeps an errored agent's buffer).
+local function running_in(buf)
+  return vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == "terminal"
+    and vim.fn.jobwait({ vim.bo[buf].channel }, 0)[1] == -1
+end
+
+local function start_first() core.notify("Start the agent first (" .. core.key("agent") .. ")", vim.log.levels.WARN) end
+
 -- Bracketed paste of text. An end-of-paste marker inside the text would end the paste early and
 -- type the rest as keys, so it is removed.
 function M.bracketed(text)
@@ -29,21 +37,20 @@ local function opts()
   if vim.bo.buftype == "terminal" and type(term) == "table" and term.cwd and vim.deep_equal(term.cmd, command()) then
     cwd = term.cwd
   end
-  return { cwd = cwd, count = 1, win = {
+  return { cwd = cwd, count = 1, start_insert = true, auto_insert = false, win = {
     b = { taskbay_agent = true }, position = "right", width = 0.5,
     wo = { number = false, relativenumber = false, signcolumn = "no",
       winbar = " \u{f085} " .. core.agent().title .. " " },
+    on_buf = function(self)
+      core.attach_input(self.buf, function() return running_in(self.buf) end)
+    end,
   } }
 end
 
 local function running()
   if not Snacks then return end
   local term = Snacks.terminal.get(command(), vim.tbl_extend("force", opts(), { create = false }))
-  -- Snacks keeps the buffer of an agent that exited with an error; its channel is closed.
-  if term and term:buf_valid() and vim.bo[term.buf].buftype == "terminal"
-    and vim.fn.jobwait({ vim.bo[term.buf].channel }, 0)[1] == -1 then
-    return term
-  end
+  if term and term:buf_valid() and running_in(term.buf) then return term end
 end
 
 -- resume: a stopped task's leftover terminal starts (resumes) the agent in its place instead of hiding.
@@ -75,9 +82,13 @@ function M.toggle(resume)
     -- Shown in another tab: bring it here rather than hide it out of sight.
     if vim.api.nvim_win_get_tabpage(term.win) ~= vim.api.nvim_get_current_tabpage() then
       term:hide()
-      return term:show():focus()
+      term:show():focus()
+      return vim.cmd.startinsert()
     end
-    if resume and term.win ~= vim.api.nvim_get_current_win() then return term:focus() end
+    if resume and term.win ~= vim.api.nvim_get_current_win() then
+      term:focus()
+      return vim.cmd.startinsert()
+    end
   end
   Snacks.terminal.toggle(argv, opts())
 end
@@ -98,8 +109,10 @@ function M.startup(tries)
   if running() or not core.common(core.root()) then return end
   local win = vim.api.nvim_get_current_win()
   M.toggle()
-  vim.api.nvim_set_current_win(win)
-  vim.cmd.stopinsert()
+  if vim.api.nvim_win_is_valid(win) and win ~= vim.api.nvim_get_current_win() then
+    vim.api.nvim_set_current_win(win)
+    vim.cmd.stopinsert()
+  end
 end
 
 -- True while context can be sent: a managed agent runs or an agent terminal exists.
@@ -116,9 +129,7 @@ function M.send(visual)
   end
   local term = not workspace and running() or nil
   local job = workspace and core.jobs[workspace.id]
-  if not term and (not job or job.exited) then
-    return core.notify("Start the agent first (" .. core.key("agent") .. ")", vim.log.levels.WARN)
-  end
+  if not term and (not job or job.exited) then return start_first() end
   local file = vim.api.nvim_buf_get_name(source)
   if file == "" or vim.bo[source].buftype ~= "" then
     return core.notify("Only file buffers can be sent; switch to a file (or :write a new one)", vim.log.levels.WARN)
@@ -160,9 +171,7 @@ end
 function M.review()
   local workspace = core.current()
   local job = workspace and core.jobs[workspace.id]
-  if not job or job.exited then
-    return core.notify("Start the agent first (" .. core.key("agent") .. ")", vim.log.levels.WARN)
-  end
+  if not job or job.exited then return start_first() end
   if not job.model or job.model == "" then
     return core.notify("The agent has not reported its active model yet; inspect its terminal", vim.log.levels.WARN)
   end

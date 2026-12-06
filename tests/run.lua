@@ -4,7 +4,7 @@
 -- runs only the named test files. Every file in tests/regressions/ runs after the main tests.
 -- Loaded with the argument "list" it only returns the Lua test names (coverage.lua uses them).
 local dir = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":h")
-local tests = { "helpers", "terminal", "tasks", "core", "editor", "fields", "copy", "delete", "remote", "layout", "focus", "harness_helpers", "e2e", "github" }
+local tests = { "helpers", "terminal", "tasks", "core", "editor", "fields", "copy", "delete", "remote", "layout", "focus", "navigation", "harness_helpers", "e2e", "github" }
 local regressions = vim.fn.globpath(dir .. "/regressions", "*.lua", false, true)
 table.sort(regressions)
 for _, path in ipairs(regressions) do tests[#tests + 1] = "regressions/" .. vim.fn.fnamemodify(path, ":t:r") end

@@ -31,7 +31,7 @@ T.case("Fields saved while a publish runs are kept for the next publish", functi
   assert(vim.wait(3000, function() return vim.b.taskbay_task ~= nil end, 10))
   local buf = vim.api.nvim_get_current_buf()
   fields.open(target)
-  vim.wait(200, function() return false end)
+  T.sleep(200)
   vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "# Issue retitled" })
   T.choose({ { match = "Publish", answer = "Publish title and body" } })
   editor.publish(buf)
@@ -54,7 +54,7 @@ T.case("a task renamed elsewhere is saved to its current file, not a second one"
   vim.api.nvim_buf_set_lines(buf, 2, -1, false, { "My body" })
   T.messages = {}
   vim.cmd("write")
-  vim.wait(300, function() return false end)
+  T.sleep(300)
   local items, problems = tasks.list(repository, nil, 50)
   assert(#problems == 0 and #vim.fn.readdir(repository.root .. "/.tasks") == 1, vim.inspect(problems))
   assert(T.notified("renamed to 001-new-title.md meanwhile"), table.concat(T.messages, "\n"))

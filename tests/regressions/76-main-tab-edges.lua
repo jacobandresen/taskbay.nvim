@@ -8,17 +8,10 @@ core.setup()
 local repository = T.create_repository("repo")
 local root = core.real(repository.root)
 vim.cmd.cd(vim.fn.fnameescape(root))
-local function settle() vim.wait(50, function() return false end) end
-local function prepare(title)
-  local task = tasks.create(repository, title)
-  return T.await(function() return core.prepare(repository, task, "main", true) end)
-end
-local bin = T.temp .. "/bin"
-vim.fn.mkdir(bin, "p")
-vim.fn.writefile({ "#!/bin/sh", "exec sleep 300" }, bin .. "/pi")
-vim.uv.fs_chmod(bin .. "/pi", 493)
-vim.env.PATH = bin .. ":" .. vim.env.PATH
-T.configure({ pi = { cmd = "pi" }, startup_agent = true })
+local settle = T.sleep
+local function prepare(title) return (T.prepare(repository, title)) end
+T.idle_agent()
+T.configure({ startup_agent = true })
 vim.env.NVIM = nil -- run.lua and coverage.lua start the tests from Neovim
 local terminal = require("taskbay.terminal")
 
@@ -145,10 +138,10 @@ T.case("UX: plain error text, a silent cancelled finish, a reopened panel, a qui
   assert(#T.messages == 0 and not workspace.finished, vim.inspect(T.messages))
   ui.dashboard()
   ui.toggle_remote()
-  vim.wait(200, function() return false end)
+  T.sleep(200)
   assert(vim.bo.filetype == "taskbay", "The panel reopens with the integration's keys")
   ui.toggle_remote()
-  vim.wait(200, function() return false end)
+  T.sleep(200)
   vim.cmd("close")
 end)
 

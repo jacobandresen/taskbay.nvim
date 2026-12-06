@@ -5,14 +5,11 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
 local core, tasks, ui = require("taskbay.core"), require("taskbay.store"), require("taskbay.ui")
 core.setup()
 ui.setup()
-local function settle(ms) vim.wait(ms or 200, function() return false end) end
+local function settle(ms) T.sleep(ms or 200) end
 local function panel() return vim.iter(vim.api.nvim_list_bufs()):find(function(b) return vim.bo[b].filetype == "taskbay" end) end
 local function text() return table.concat(vim.api.nvim_buf_get_lines(panel(), 0, -1, false), "\n") end
 local function row() return vim.api.nvim_get_current_line() end
-local function prepare(repository, title)
-  local task = tasks.create(repository, title)
-  return T.await(function() return core.prepare(repository, task, "main", true) end)
-end
+local function prepare(repository, title) return (T.prepare(repository, title)) end
 local alpha, beta = T.create_repository("alpha"), T.create_repository("beta")
 local alpha_work, beta_work = prepare(alpha, "Alpha work"), prepare(beta, "Beta work")
 tasks.create(alpha, "Alpha pending")

@@ -101,10 +101,12 @@ The main tab is the first tab that is no task's. It and its agent work in
 the main checkout (or in a worktree of your own opened there); at startup it
 shows the agent beside your file (see "startup_agent"). Closed, it opens
 again first. The tabline marks Taskbay's tabs (the main tab names its
-checkout and branch); other tabs are dim and named by their file. |:q| in the
-last window beside an agent closes the agent too. Finishing a task reloads
-the main checkout's buffers of merged files; unsaved edits are kept and a
-file the merge removed is reported.
+checkout and branch); other tabs are dim and named by their file. Snacks file
+explorers stay scoped to their own tab's checkout across tab switches and
+worktree renames. |:q| in the last window beside an agent closes the agent
+too. Finishing a task reloads the main checkout's buffers (and refreshes open
+explorers) of merged files; unsaved edits are kept and a file the merge
+removed is reported.
 
 In a task buffer: |:write| saves, Tab flips to its fields, Space a e asks the
 task's agent to revise the text, Space a P publishes a tracker draft.

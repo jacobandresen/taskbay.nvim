@@ -96,8 +96,7 @@ function M.tabline()
     local status = workspace and core.status(workspace)
     local title = workspace and vim.trim(core.clean(workspace.title or ""))
     local label = workspace
-        and (icon(status) .. " "
-          .. vim.fs.basename(workspace.repo) .. (workspace.source == "local" and "/" or "#") .. workspace.number
+        and (icon(status) .. " " .. core.ref(workspace, true)
           .. " " .. (title ~= "" and clip(title, budget) or ("task-" .. workspace.number))
           .. (tab == current and ("  " .. status) or ""))
       or main_label(tab)
@@ -400,7 +399,7 @@ local function draw()
   vim.bo[dashboard].modifiable = false
   highlight_panel(lines, waiting_label, marks)
   for _, win in ipairs(wins) do
-    if vim.api.nvim_win_get_config(win).relative ~= "" then
+    if core.floating(win) then
       vim.api.nvim_win_set_config(win, geometry(112, math.max(6, #lines + 1)))
     end
     vim.api.nvim_win_set_cursor(win, { math.min(selected or 4, #lines), 0 })
@@ -443,8 +442,14 @@ end
 function M.dashboard(reveal)
   core.load()
   if panel_open() then
-    vim.api.nvim_set_current_win(vim.fn.win_findbuf(dashboard)[1])
-    return reload()
+    local open, tab = vim.fn.win_findbuf(dashboard), vim.api.nvim_get_current_tabpage()
+    local here = vim.iter(open):find(function(w) return vim.api.nvim_win_get_tabpage(w) == tab end)
+    if here then
+      if type(reveal) == "string" then reveal_id = reveal end
+      vim.api.nvim_set_current_win(here)
+      return reload()
+    end
+    for _, w in ipairs(open) do vim.api.nvim_win_close(w, true) end
   end
   -- A new panel may be for another repository: draw no stale rows before they are reloaded.
   pending = { items = {} }
@@ -809,7 +814,7 @@ function M.setup()
       refresh_dynamic_maps()
     end,
   })
-  vim.api.nvim_create_autocmd("BufEnter", {
+  vim.api.nvim_create_autocmd({ "BufEnter", "TabEnter" }, {
     group = vim.api.nvim_create_augroup("taskbay_maps", { clear = true }),
     callback = function() vim.schedule(refresh_dynamic_maps) end,
   })

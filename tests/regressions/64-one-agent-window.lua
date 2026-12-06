@@ -14,7 +14,7 @@ local function agents_in_tab()
   return #vim.tbl_filter(function(win) return vim.b[vim.api.nvim_win_get_buf(win)].taskbay_agent end,
     vim.api.nvim_tabpage_list_wins(0))
 end
-local function settle() vim.wait(50, function() return false end) end
+local settle = T.sleep
 
 T.case("splitting an agent window moves it instead of showing it twice", function()
   core.open(first)

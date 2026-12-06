@@ -13,7 +13,7 @@ T.case("edits made during the move stay in the buffer, unsaved", function()
   vim.env.TASKBAY_SLOW = "git worktree move=800ms"
   local done = false
   core.task(function() core.refresh(workspace) done = true end)
-  vim.wait(300, function() return false end)
+  T.sleep(300)
   vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "typed during the move" })
   assert(vim.wait(10000, function() return done end, 20))
   vim.env.TASKBAY_SLOW = nil

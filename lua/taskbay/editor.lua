@@ -75,7 +75,7 @@ local function follow_rename(buf, target)
   vim.schedule(function()
     if not vim.api.nvim_buf_is_valid(buf) then return end
     local ok, err = M.quietly(buf, function()
-      vim.cmd("silent keepalt file " .. vim.fn.fnameescape(path))
+      core.rename_buffer(buf, path)
       vim.cmd("silent write!") -- same content; clears the "not edited" state so plain :w keeps working
     end)
     if not ok then vim.notify("Cannot save renamed task file: " .. tostring(err), vim.log.levels.ERROR) end
@@ -96,7 +96,7 @@ local function attach_local_autosave(buf, target)
       if vim.uv.fs_lstat(name) or not ok or path == name then return end
       target.task_file = vim.fs.basename(path)
       M.retarget(buf, { task_file = target.task_file })
-      vim.api.nvim_buf_call(buf, function() vim.cmd("silent keepalt file " .. vim.fn.fnameescape(path)) end)
+      core.rename_buffer(buf, path)
       core.notify("The task file was renamed to " .. target.task_file .. " meanwhile; saved there", vim.log.levels.WARN)
     end,
   })
