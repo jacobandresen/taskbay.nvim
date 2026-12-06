@@ -14,9 +14,6 @@ local function fail(message)
   vim.cmd("cquit 1")
 end
 if vim.fn.executable("pi") ~= 1 then fail("pi is not installed") end
-if not uv.fs_stat(plugin .. "/agents/pi/node_modules/pi-subagents/bundle/index.js") then
-  fail("pinned pi extension missing: run :TaskbaySetup")
-end
 
 -- Resolve and verify the local model before anything starts.
 local function json(path) return vim.json.decode(table.concat(vim.fn.readfile(path), "\n")) end

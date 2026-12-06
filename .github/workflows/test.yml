@@ -21,11 +21,6 @@ jobs:
         with:
           neovim: true
           version: ${{ matrix.neovim }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-      - name: Install the pi driver's extension
-        run: nvim --headless -u NONE -i NONE -l build.lua
       - name: Git identity for the test repositories
         run: |
           git config --global user.name CI

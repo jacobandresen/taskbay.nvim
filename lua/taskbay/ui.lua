@@ -271,7 +271,7 @@ local function help_lines()
     core.key("agent") .. " / " .. core.key("toggle") .. "  agent  ·  "
       .. core.key("new") .. "  new  ·  " .. core.key("quit") .. "  quit",
     core.key("task") .. "  task  ·  " .. core.key("revise") .. "  revise (in task)",
-    core.key("send") .. "  send file/selection  ·  " .. core.key("review") .. "  review",
+    core.key("send") .. "  send file/selection",
     "",
     '"finished" means merged into your checkout.',
   }
@@ -640,18 +640,6 @@ function new_task(title, root, from_panel)
   end)
 end
 
--- One-time agent setup (:TaskbaySetup), when the agent driver has any.
-function M.install()
-  local agent = core.agent()
-  if not agent.install then return core.notify(agent.title .. " needs no setup", vim.log.levels.INFO) end
-  core.task(function()
-    core.notify(
-      agent.install() .. "\nStart tasks from the workspace panel (" .. core.key("panel") .. ").",
-      vim.log.levels.INFO
-    )
-  end)
-end
-
 -- Runtime switch for the issue tracker integration (Space a G / :TaskbayRemote); an open panel
 -- reopens with the new keys and footer.
 function M.toggle_remote()
@@ -698,7 +686,6 @@ local function commands()
       local info = vim.b.taskbay_task
       require("taskbay.editor").open(info and info.target or nil, true)
     end, { desc = "Reload the remote issue after confirming draft replacement" } },
-    TaskbaySetup = { M.install, { desc = "One-time setup of the coding agent" } },
     TaskbayQuit = { core.quit, { desc = "Confirm stopping managed agents and quit safely" } },
   }
 end
@@ -724,12 +711,11 @@ function M.standby()
   for _, map in ipairs(entry_maps()) do
     vim.keymap.set("n", map[1], function() if start() then map[2]() end end, { desc = map[3] })
   end
-  -- Each stand-in replays itself once setup has defined the real command; setup works anywhere.
+  -- Each stand-in replays itself once setup has defined the real command.
   for name, command in pairs(commands()) do
-    local real = name == "TaskbaySetup"
-    vim.api.nvim_create_user_command(name, real and command[1] or function(opts)
+    vim.api.nvim_create_user_command(name, function(opts)
       if start() then vim.cmd(name .. (opts.bang and "!" or "") .. (opts.args ~= "" and " " .. opts.args or "")) end
-    end, real and command[2] or { nargs = "*", bang = command[2].bang, desc = "Taskbay (needs a Git repository)" })
+    end, { nargs = "*", bang = command[2].bang, desc = "Taskbay (needs a Git repository)" })
   end
   -- Wake up on :cd into a repository or on opening one of its files; the filesystem check
   -- spares Git calls for buffers outside any repository.
@@ -760,7 +746,6 @@ function M.setup()
   local keys = core.settings().keys
   local dynamic_maps = {
     { keys.task, edit.open, "Task Text", "task", "n" },
-    { keys.review, agents.review, "Review Task with a Subagent", "task", "n" },
     -- Sending context needs a live agent anywhere (a task's or a standalone terminal).
     { keys.send, function() agents.send(false) end, "Send File to the Agent", "agent", "n" },
     { keys.send, function() agents.send(true) end, "Send Selection to the Agent", "agent", "x" },

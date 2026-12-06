@@ -1,5 +1,5 @@
 -- The agent terminal outside the task panel: show / hide a task's agent, a standalone
--- agent elsewhere, and sending files, selections and review requests to it.
+-- agent elsewhere, and sending files and selections to it.
 local M = {}
 local core = require("taskbay.core")
 
@@ -166,19 +166,6 @@ function M.send(visual)
     term:show():focus()
   end
   vim.cmd("startinsert")
-end
-
-function M.review()
-  local workspace = core.current()
-  local job = workspace and core.jobs[workspace.id]
-  if not job or job.exited then return start_first() end
-  if not job.model or job.model == "" then
-    return core.notify("The agent has not reported its active model yet; inspect its terminal", vim.log.levels.WARN)
-  end
-  local text = core.agent().review(job.model)
-  if not deliver(job.channel, text) then return end
-  core.show(workspace)
-  core.notify("Review request pasted into the agent; press Enter there to submit", vim.log.levels.INFO)
 end
 
 return M

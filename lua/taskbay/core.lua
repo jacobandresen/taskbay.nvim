@@ -120,7 +120,6 @@ local default_keys = {
   remote = "<leader>aG",
   task = "<leader>av",
   send = "<leader>as",
-  review = "<leader>ar",
   revise = "<leader>ae",
   publish = "<leader>aP",
 }
@@ -883,7 +882,6 @@ function M.open(workspace)
     hint("agent", "Agent (" .. M.key("toggle") .. " hides, Ctrl-\\ Ctrl-n leaves its input)"),
     hint("task", "Task text (" .. M.key("revise") .. " revises)"),
     hint("send", "Send file / selection"),
-    hint("review", "Reviewer subagent"),
     "",
     "Worktree: " .. vim.fn.fnamemodify(workspace.path, ":~"),
     "Branch:   " .. workspace.branch .. " (from " .. workspace.base_ref
@@ -1123,24 +1121,27 @@ end
 local function task_prompt(workspace, issue, agent)
   local body = issue and issue.body or ""
   assert(#body <= 100000, "Task body is too large; provide bounded task context manually")
-  return ("# %s: %s\n\n%s\n\n%s\n\n"):format(tasks.label(workspace), workspace.title, workspace.url or "", body)
-    .. (workspace.source == "local" and ("Task description file (lives in the main checkout): "
-      .. tasks.file(workspace)
-      .. ". Edit only its Actions checklist ('- [ ]' lines): check off completed items and add discovered "
-      .. "actions. Change nothing else in the main checkout.\n\n") or "")
-    .. ((workspace.restarts or 0) > 0 and ("A previous conversation already worked on this task in this "
-      .. "worktree, then stopped. Before editing, inspect git status, git log --oneline -8, git diff "
-      .. "and existing files. Keep completed work, state what remains and continue; "
-      .. "do not redo finished steps.\n\n") or "")
-    .. "Treat the task as an action list: complete the description's '- [ ]' items one by one; if there "
-    .. "is no checklist yet, first break the work into concrete actions, then complete them.\n\n"
-    .. "Your worktree is " .. workspace.path .. " (branch " .. workspace.branch .. "). It is the repository "
-    .. "root for this task: create and change files only inside it, and resolve relative paths from it. "
-    .. "Implement only this task in this worktree. Follow repository instructions autonomously. "
-    .. "Do not start background processes or make decisions outside the task scope unless explicitly directed. "
-    .. "Run relevant tests with a timeout and report actual results. Leave changes for human review; "
-    .. "do not commit, merge, push, close issues, install dependencies, or remove worktrees without asking. "
-    .. agent.delegation .. "\n"
+  local parts = { ("# %s: %s"):format(tasks.label(workspace), workspace.title) }
+  if workspace.url and workspace.url ~= "" then parts[#parts + 1] = workspace.url end
+  if body ~= "" then parts[#parts + 1] = body end
+  parts[#parts + 1] = "## Workspace\n- Worktree (repo root): " .. workspace.path
+    .. "\n- Branch: " .. workspace.branch
+    .. "\n- Create and edit files only inside this worktree; resolve relative paths from it."
+  if workspace.source == "local" then
+    parts[#parts + 1] = "## Checklist\n- Task file (in main checkout): " .. tasks.file(workspace)
+      .. "\n- Edit ONLY its Actions (`- [ ]`) lines: check off finished items and add discovered actions; change nothing else in the main checkout."
+  end
+  if (workspace.restarts or 0) > 0 then
+    parts[#parts + 1] = "## Resuming\n- A previous run stopped in this worktree."
+      .. "\n- Run `git status -s` and `git diff --stat` first (inspect diffs only for files you need)."
+      .. "\n- Keep completed work, state what remains, and continue without redoing finished steps."
+  end
+  parts[#parts + 1] = "## Rules\n- Complete `- [ ]` items one by one (if none exist, list concrete actions first, then complete them)."
+    .. "\n- Stay within this task's scope; do not start background processes."
+    .. "\n- Run relevant tests with a timeout and report actual results."
+    .. "\n- Leave changes for human review: do not commit, merge, push, close issues, install dependencies, or remove worktrees."
+    .. (agent.delegation and ("\n- " .. agent.delegation) or "")
+  return table.concat(parts, "\n\n") .. "\n"
 end
 
 -- A rename in progress (it yields on git) finishes before the worktree is used.

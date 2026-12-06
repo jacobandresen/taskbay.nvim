@@ -154,7 +154,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   end
   assert(attachment and table.concat(vim.fn.readfile(attachment), "\n"):find("Resume reliably.", 1, true),
     "Load local task context when starting pi")
-  assert(table.concat(vim.fn.readfile(attachment), "\n"):find("Actions checklist", 1, true),
+  assert(table.concat(vim.fn.readfile(attachment), "\n"):find("Actions (`- [ ]`)", 1, true),
     "The task prompt explains the action list workflow")
   assert(not vim.tbl_contains(job.argv, "--model"), "Local tasks inherit pi-agent model settings")
   assert(vim.tbl_contains(job.argv, "Implement the attached task."))
@@ -199,7 +199,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
     if arg:sub(1, 1) == "@" then restart_attachment = arg:sub(2) end
   end
   assert(restart_attachment
-    and table.concat(vim.fn.readfile(restart_attachment), "\n"):find("previous conversation already worked", 1, true),
+    and table.concat(vim.fn.readfile(restart_attachment), "\n"):find("A previous run stopped in this worktree", 1, true),
     "A restarted task instructs pi to pick up the existing worktree work")
   core.stop(workspace)
   assert(vim.wait(4000, function() return restarted.exited end, 10))
@@ -274,12 +274,12 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   end
   vim.fn.feedkeys("q", "xt")
   assert(vim.api.nvim_get_current_win() == panel_win, "Closing the help returns to the panel")
-  -- Space a s appears only while pi runs, Space a v / r only while a task is
+  -- Space a s appears only while pi runs, Space a v only while a task is
   -- selected; actions owned by the panel are never mapped globally.
   local expect_map = core.live() > 0
   local expect_task = core.current() ~= nil or (vim.b.taskbay_task or {}).target ~= nil
   local function maps_follow(task)
-    for _, map in ipairs({ { "<leader>as", expect_map }, { "<leader>av", task }, { "<leader>ar", task },
+    for _, map in ipairs({ { "<leader>as", expect_map }, { "<leader>av", task },
       { "<leader>aa", false }, { "<leader>ag", false }, { "<leader>ae", false }, { "<leader>af", false },
       { "<leader>aR", false }, { "<leader>am", false } }) do
       if (vim.fn.maparg(map[1], "n") ~= "") ~= map[2] then return false end
@@ -373,8 +373,9 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   end
   assert(context and context:find("My own task", 1, true) and context:find("A second edit.", 1, true)
     and context:find(tasks.file(own), 1, true), "A newly written task must reach its running pi agent")
-  assert(context:find("Your worktree is " .. active.path .. " (branch " .. active.branch .. ")", 1, true)
-    and context:find("create and change files only inside it", 1, true),
+  assert(context:find("Worktree (repo root): " .. active.path, 1, true)
+    and context:find("Branch: " .. active.branch, 1, true)
+    and context:find("Create and edit files only inside this worktree", 1, true),
     "The prompt must name the worktree as the task's repository root, not the main checkout")
   assert(vim.tbl_contains(running.argv, "Implement the attached task."))
   core.stop(active)
@@ -469,7 +470,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   for _, item in ipairs(tasks.list(repo)) do
     if item.title == "Draft row" or item.title == "Revealed" or item.title:find("^Filler") then tasks.delete(item) end
   end
-  -- :TaskbayReload reloads the draft's issue; :TaskbaySetup reports a successful install.
+  -- :TaskbayReload reloads the draft's issue.
   local editor = require("taskbay.editor")
   local editor_open, reloaded = editor.open, nil
   editor.open = function(target, reload) reloaded = { target = target, reload = reload } end
@@ -477,12 +478,6 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   vim.cmd("TaskbayReload")
   editor.open, vim.b.taskbay_task = editor_open, nil
   assert(reloaded.reload and reloaded.target.number == 5, ":TaskbayReload reloads the draft's issue")
-  local executable, run = vim.fn.executable, core.run
-  vim.fn.executable = function(name) return name == "npm" and 1 or executable(name) end
-  core.run = function() return { stdout = "added 1 package" } end
-  vim.cmd("TaskbaySetup")
-  assert(vim.wait(3000, function() return messages[#messages]:find("Pinned pi-subagents installed", 1, true) ~= nil end, 10))
-  vim.fn.executable, core.run = executable, run
   -- A new row already shows its checklist progress.
   local checklist = tasks.create(repo, "Checklist row", "- [x] a\n- [ ] b")
   assert(panel_select("Checklist row"):find("Checklist row  1/2", 1, true), "New rows show checklist progress")
@@ -537,9 +532,9 @@ T.case("task prompts follow the configured agent without implying automatic dele
   assert(prompt and prompt:find(task.title, 1, true) and prompt:find(tasks.file(task), 1, true))
   assert(prompt:find(delegation, 1, true) and not prompt:find("The pi subagent", 1, true),
     "Shared prompts must use the configured driver's delegation policy, not assume a pi subagent")
-  assert(prompt:find("create and change files only inside it", 1, true)
+  assert(prompt:find("Create and edit files only inside this worktree", 1, true)
     and prompt:find("Run relevant tests with a timeout", 1, true)
-    and prompt:find("without asking", 1, true), "Trimming must retain worktree, testing and approval rules")
+    and prompt:find("Leave changes for human review", 1, true), "Trimming must retain worktree, testing and approval rules")
   assert(await(function() return core.stop_wait(workspace, job) end))
   T.configure({ agent = "pi" })
 end)

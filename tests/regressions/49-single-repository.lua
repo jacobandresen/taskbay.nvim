@@ -72,7 +72,6 @@ T.case("standby explains itself, then starts on :cd into a repository", function
   vim.cmd.cd(empty)
   require("taskbay").setup({})
   assert(next(vim.fn.maparg(keys.toggle, "n", false, true)) == nil, "Standby maps no task keys")
-  assert(vim.fn.exists(":TaskbaySetup") == 2, "Agent setup works anywhere")
   local first = #T.messages + 1
   vim.cmd("TaskbayNew")
   vim.fn.maparg(keys.panel, "n", false, true).callback()

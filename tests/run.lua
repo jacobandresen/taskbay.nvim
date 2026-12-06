@@ -16,10 +16,6 @@ local function fail(message)
   io.stderr:write(message .. "\n")
   vim.cmd("cquit 1")
 end
-if not vim.uv.fs_stat(dir .. "/../agents/pi/node_modules/pi-subagents/bundle/index.js") then
-  fail("The pinned pi extension is missing: run :TaskbaySetup (npm ci --ignore-scripts --omit=dev in "
-    .. vim.fs.normalize(dir .. "/../agents/pi") .. ")")
-end
 local function run(argv, env)
   local result = vim.system(argv, { text = true, env = env }):wait()
   io.stdout:write(result.stdout or "", result.stderr or "")

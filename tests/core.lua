@@ -238,21 +238,6 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   local pasted = table.concat(vim.fn.readfile(core.directory(a) .. "/paste.txt"), "\n")
   assert(pasted:find("unsaved buffer snapshot", 1, true))
   assert(not pasted:find("second issue", 1, true))
-  local model = job.model
-  job.model = nil
-  require("taskbay.terminal").review()
-  assert(messages[#messages]:find("active model", 1, true), "Do not guess a reviewer model before status arrives")
-  job.model = model
-  local send = vim.api.nvim_chan_send
-  local review
-  vim.api.nvim_chan_send = function(channel, text)
-    assert(channel == job.channel, "Send the reviewer request to the current issue")
-    review = text
-  end
-  require("taskbay.terminal").review()
-  vim.api.nvim_chan_send = send
-  assert(review and review:find("model: github-copilot/gpt-6.1-sol", 1, true),
-    "Reviewers must follow the active session model")
   require("taskbay.terminal").toggle()
   assert(not job.exited and vim.fn.jobwait({ job.channel }, 0)[1] == -1, "Hiding terminal must not stop pi")
   core.show(a)
@@ -591,13 +576,6 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(tostring(messages[#messages]):find(before and "disabled" or "enabled", 1, true))
   ui.toggle_remote()
   assert(core.settings().remote_enabled == before)
-
-  -- Dependency installation guards on npm instead of running mid-suite.
-  local exec = vim.fn.executable
-  vim.fn.executable = function(name) return name == "npm" and 0 or exec(name) end
-  ui.install()
-  vim.fn.executable = exec
-  assert(tostring(messages[#messages]):find("npm is required", 1, true), "install explains a missing npm")
 
   local prev_pi = vim.g.taskbay.pi
   vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay, { pi = { cmd = "false" } })

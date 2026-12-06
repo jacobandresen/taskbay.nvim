@@ -185,20 +185,10 @@ expect("outside the agent's directory", function() agents.send(false) end)
 core.live_count, term.attached = 1, false
 assert(agents.available(), "A live managed agent accepts context")
 
--- review.
-reset(workspace, { channel = 7, exited = true })
-expect("Start the agent first", agents.review)
-reset(workspace, { channel = 7 })
-expect("active model", agents.review)
-core.jobs.w.model = "ollama/m"
-agents.review()
-assert(sent[1].channel == 7 and sent[1].text:find("model: ollama/m and", 1, true) and calls[1] == "show")
-assert(notes[#notes]:find("Review request pasted", 1, true))
--- The channel closes before on_exit marks the job exited: a send or review then only explains.
+-- The channel closes before on_exit marks the job exited: send then only explains.
 reset(workspace, { channel = "closed", model = "ollama/m" })
-expect("The agent has exited", agents.review)
 source("closed.txt", { "x" })
 expect("The agent has exited", function() agents.send(false) end)
 assert(#sent == 0 and #calls == 0, "Nothing is sent and the agent is not shown")
 
-T.done("taskbay terminal: toggle, send and review paths covered")
+T.done("taskbay terminal: toggle and send paths covered")
