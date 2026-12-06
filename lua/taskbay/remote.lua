@@ -344,7 +344,12 @@ function M.sync_issues(repository, opts)
     local remote = tasks.driver(repo)
     local items = tasks.list(repo, nil, 1000, { state = state, full = true })
     if #items == 0 then
-      core.notify(("No %s issues in %s"):format(remote.title, repo.repo), vim.log.levels.INFO)
+      local prs = core.sync_prs(repo)
+      if prs.merged > 0 then
+        core.notify(("Synced %d merged %s PR(s) (no issues in %s)"):format(prs.merged, remote.title, repo.repo), vim.log.levels.INFO)
+      else
+        core.notify(("No %s issues in %s"):format(remote.title, repo.repo), vim.log.levels.INFO)
+      end
       return
     end
     table.sort(items, function(a, b) return a.number < b.number end)

@@ -102,7 +102,7 @@ T.case("finish via PR pushes branch, creates PR with linked issue, closes tab, a
   local ws = T.prepare(repository, "PR workflow")
   -- Link workspace's task to GitHub issue #42.
   local meta = tasks.get_meta(ws)
-  meta.origin = "github:github.com/octo/project#42"
+  meta.origin = "github.com/octo/project#42"
   tasks.set_meta(ws, meta)
 
   core.open(ws)
@@ -193,6 +193,110 @@ T.case("sync_issues / sync_prs marks merged PRs finished, closes tabs, and handl
 
   assert(not ws2.finished and ws2.pr.state == "closed" and core.status(ws2) == "pr closed",
     "Closed-without-merge PR must show 'pr closed' and stay unfinished: " .. vim.inspect(ws2.pr))
+end)
+
+T.case("hardening: zero-commit PR refusal, non-fast-forward push, and cross-repo Closes", function()
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = true, finish_mode = "pr" })
+
+  -- 1. Zero commits ahead of main: fails before pushing or creating a PR.
+  local ws_empty = T.prepare(repository, "Empty PR")
+  core.open(ws_empty)
+  local empty_tab = vim.api.nvim_get_current_tabpage()
+  T.choose({ { match = "Finish", answer = "Commit, push and open PR" } })
+  local ok_empty, err_empty = pcall(T.await, function() core.finish(ws_empty) end)
+  assert(not ok_empty and tostring(err_empty):find("No commits on", 1, true), tostring(err_empty))
+  assert(vim.api.nvim_tabpage_is_valid(empty_tab), "Empty PR refusal must keep tab open")
+
+  -- 2. Cross-repo issue origin produces "Closes other/repo#99".
+  local ws_cross = T.prepare(repository, "Cross repo link")
+  local meta = tasks.get_meta(ws_cross)
+  meta.origin = "github.com/other/repo#99"
+  tasks.set_meta(ws_cross, meta)
+  core.open(ws_cross)
+  T.write(ws_cross.path .. "/cross.txt", { "cross" })
+  T.choose({ { match = "Finish", answer = "Commit, push and open PR" } })
+  T.await(function() core.finish(ws_cross) end)
+  local pr_num = ws_cross.pr.number
+  local st = read_gh_state()
+  assert(st.prs[tostring(pr_num)].body:find("Closes other/repo#99", 1, true), st.prs[tostring(pr_num)].body)
+
+  -- 3. Diverged remote branch (non-fast-forward push) reports actionable error and keeps tab open.
+  -- Advance the remote branch independently by cloning origin to a temp dir and pushing a commit.
+  local other_clone = T.temp .. "/other-clone"
+  assert(vim.system({ "git", "clone", "-b", ws_cross.branch, origin, other_clone }):wait().code == 0)
+  assert(vim.system({ "git", "-C", other_clone, "config", "user.email", "t@t" }):wait().code == 0)
+  assert(vim.system({ "git", "-C", other_clone, "config", "user.name", "t" }):wait().code == 0)
+  T.write(other_clone .. "/remote.txt", { "remote" })
+  assert(vim.system({ "git", "-C", other_clone, "add", "-A" }):wait().code == 0)
+  assert(vim.system({ "git", "-C", other_clone, "commit", "-m", "remote commit" }):wait().code == 0)
+  assert(vim.system({ "git", "-C", other_clone, "push", "origin", ws_cross.branch }):wait().code == 0)
+
+  core.open(ws_cross)
+  local cross_tab = vim.api.nvim_get_current_tabpage()
+  T.write(ws_cross.path .. "/local.txt", { "local" })
+  T.choose({ { match = "Finish", answer = "Commit, push and open PR" } })
+  local ok_push, err_push = pcall(T.await, function() core.finish(ws_cross) end)
+  assert(not ok_push and tostring(err_push):find("Push failed for", 1, true), tostring(err_push))
+  assert(vim.api.nvim_tabpage_is_valid(cross_tab), "Failed push must keep tab open")
+  vim.cmd("tabclose!")
+end)
+
+T.case("hardening: renamed local branch updates existing PR, and non-origin remote works", function()
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = true, finish_mode = "pr" })
+
+  -- Rename origin -> upstream in the repo to verify non-origin remote resolution.
+  assert(vim.system({ "git", "-C", root, "remote", "rename", "origin", "upstream" }):wait().code == 0)
+  local ws = T.prepare(repository, "Original PR branch")
+  core.open(ws)
+  T.write(ws.path .. "/u.txt", { "1" })
+  T.choose({ { match = "Finish", answer = "Commit, push and open PR" } })
+  T.await(function() core.finish(ws) end)
+  local pr_num = ws.pr.number
+  local old_branch = ws.branch
+  assert(vim.system({ "git", "-C", origin, "rev-parse", "--verify", old_branch }):wait().code == 0,
+    "Branch must be pushed to upstream")
+
+  -- Rename the local branch so it differs from the PR's headRefName, then push an update to the same PR.
+  local new_branch = old_branch .. "-renamed"
+  assert(vim.system({ "git", "-C", root, "branch", "-m", old_branch, new_branch }):wait().code == 0)
+  ws.branch = new_branch
+  core.open(ws)
+  T.write(ws.path .. "/u.txt", { "2" })
+  T.choose({ { match = "Finish", answer = "Commit, push and open PR" } })
+  local before_count = #vim.tbl_keys(read_gh_state().prs)
+  T.await(function() core.finish(ws) end)
+  assert(#vim.tbl_keys(read_gh_state().prs) == before_count, "Must update existing PR #" .. pr_num)
+  assert(ws.pr.number == pr_num and ws.pr.state == "open")
+
+  -- Restore remote name origin for any later tests.
+  assert(vim.system({ "git", "-C", root, "remote", "rename", "upstream", "origin" }):wait().code == 0)
+end)
+
+T.case("hardening: sync_prs works with 0 GitHub issues and survives transient gh errors", function()
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = true, finish_mode = "pr" })
+  local ws = T.prepare(repository, "Zero issues sync")
+  core.open(ws)
+  T.write(ws.path .. "/z.txt", { "z" })
+  T.choose({ { match = "Finish", answer = "Commit, push and open PR" } })
+  T.await(function() core.finish(ws) end)
+  local pr_num = ws.pr.number
+
+  -- Transient gh error during sync_prs leaves PR open without crashing.
+  local orig_gh_dir = vim.env.GH_STUB_DIR
+  vim.env.GH_STUB_DIR = T.temp .. "/missing-gh"
+  local res_err = T.await(function() return core.sync_prs({ root = root, host = "github.com", repo = "octo/project" }) end)
+  vim.env.GH_STUB_DIR = orig_gh_dir
+  assert(res_err.merged == 0 and ws.pr.state == "open")
+
+  -- Empty issues list on GitHub, PR marked MERGED: remote.sync_issues() still syncs the merged PR.
+  local st = read_gh_state()
+  st.issues = {}
+  st.prs[tostring(pr_num)].state = "MERGED"
+  write_gh_state(st)
+  T.messages = {}
+  remote.sync_issues()
+  assert(vim.wait(3000, function() return T.notified("merged") end, 20), table.concat(T.messages, "\n"))
+  assert(ws.finished and ws.pr.state == "merged" and core.status(ws) == "finished")
 end)
 
 T.done("regression #83: GitHub PR finish and sync")

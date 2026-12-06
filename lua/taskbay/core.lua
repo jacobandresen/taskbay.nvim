@@ -1498,12 +1498,48 @@ local function finish_local(workspace, primary, primary_label)
     .. " -> " .. primary.branch .. " in " .. primary_label, vim.log.levels.INFO)
 end
 
+-- Resolve the Git remote name to push workspace.branch to (branch tracking, primary tracking, origin, or sole remote).
+local function push_remote(workspace, primary)
+  local branch_remote = git_now(workspace.path, "config", "--get", "branch." .. workspace.branch .. ".remote")
+  if branch_remote and branch_remote ~= "" then return branch_remote end
+  local primary_remote = git_now(primary.path, "config", "--get", "branch." .. primary.branch .. ".remote")
+  if primary_remote and primary_remote ~= "" then return primary_remote end
+  local list = vim.split(git_now(primary.path, "remote") or "", "\n", { plain = true, trimempty = true })
+  if vim.tbl_contains(list, "origin") then return "origin" end
+  assert(#list > 0, "No Git remote configured to push " .. workspace.branch)
+  return list[1]
+end
+
 -- Push workspace.branch and open (or update) a Pull Request on GitHub for review and merge.
 local function finish_pr(workspace, primary, remote, repo)
-  git_long(workspace.path, "push", "-u", "origin", workspace.branch)
-  local existing = remote.find_pr and remote.find_pr(repo, workspace.branch) or nil
+  local destination_branch = vim.trim(git(primary.path, "branch", "--show-current"))
+  assert(destination_branch == primary.branch,
+    "PR base branch changed; expected " .. primary.branch .. ", found "
+      .. (destination_branch ~= "" and destination_branch or "detached HEAD") .. ". Review and finish again")
+  local existing
+  if type(workspace.pr) == "table" and type(workspace.pr.number) == "number" and remote.pr_status then
+    local ok_pr, status = pcall(remote.pr_status, repo, workspace.pr.number)
+    if ok_pr and status and status.state == "open" then existing = status end
+  end
+  if not existing and remote.find_pr then
+    existing = remote.find_pr(repo, workspace.branch)
+  end
+  local open_existing = existing and existing.state == "open"
+  if not open_existing then
+    local ahead = tonumber(vim.trim(git(workspace.path, "rev-list", "--count", primary.branch .. ".." .. workspace.branch))) or 0
+    assert(ahead > 0,
+      "No commits on " .. workspace.branch .. " ahead of " .. primary.branch .. "; nothing to open a PR for")
+  end
+  local remote_name = push_remote(workspace, primary)
+  local push_ref = (open_existing and existing.head and existing.head ~= "" and existing.head ~= workspace.branch)
+    and (workspace.branch .. ":" .. existing.head) or workspace.branch
+  local ok_push, push_err = pcall(git_long, workspace.path, "push", "-u", remote_name, push_ref)
+  if not ok_push then
+    error(("Push failed for %s (%s): %s\nPull or rebase in %s, then finish again")
+      :format(workspace.branch, remote_name, tostring(push_err), workspace.path), 0)
+  end
   local pr
-  if existing and existing.state == "open" then
+  if open_existing then
     pr = existing
   else
     local ok_task, task = pcall(tasks.get, workspace)
@@ -1511,8 +1547,15 @@ local function finish_pr(workspace, primary, remote, repo)
     local body = ok_task and task.body or ""
     local ok_meta, meta = pcall(tasks.get_meta, workspace)
     local issue_num = ok_meta and type(meta.origin) == "string" and meta.origin:match("#(%d+)$")
-    if issue_num and not body:lower():find("#" .. issue_num, 1, true) then
-      body = (body ~= "" and (body .. "\n\n") or "") .. "Closes #" .. issue_num
+    if issue_num then
+      local same_repo = tasks.identity({
+        source = M.settings().remote, host = repo.host, repo = repo.repo, number = tonumber(issue_num),
+      }) == meta.origin
+      local other_repo = not same_repo and meta.origin:match("^[^/]+/([^#]+)#%d+$")
+      local ref = same_repo and ("#" .. issue_num) or (other_repo and (other_repo .. "#" .. issue_num))
+      if ref and not body:lower():find(ref:lower(), 1, true) then
+        body = (body ~= "" and (body .. "\n\n") or "") .. "Closes " .. ref
+      end
     end
     pr = remote.create_pr(repo, {
       head = workspace.branch,
@@ -1522,10 +1565,11 @@ local function finish_pr(workspace, primary, remote, repo)
     })
   end
   workspace.pr = { number = pr.number, url = pr.url, state = pr.state or "open" }
+  workspace.finished = nil
   M.save(workspace)
   close_tabs(workspace)
   M.changed()
-  local verb = existing and existing.state == "open" and "Updated" or "Opened"
+  local verb = open_existing and "Updated" or "Opened"
   notify(("%s PR #%d for %s: %s"):format(verb, pr.number, tasks.label(workspace), pr.url or ""), vim.log.levels.INFO)
 end
 
@@ -1549,7 +1593,7 @@ function M.finish(workspace)
   local remote, repo
   if mode ~= "local" then
     local candidate = M.remote()
-    if settings.remote_enabled and candidate.create_pr and git_now(primary.path, "remote") ~= "" then
+    if settings.remote_enabled and candidate.create_pr and (git_now(primary.path, "remote") or "") ~= "" then
       local ok_repo, resolved = pcall(candidate.repository, primary.path)
       if ok_repo and resolved and resolved.repo then remote, repo = candidate, resolved end
     end
@@ -1588,7 +1632,7 @@ function M.sync_prs(repo)
   if not remote.pr_status then return { merged = 0, closed = 0 } end
   local merged, closed = 0, 0
   for _, workspace in pairs(M.workspaces) do
-    if workspace.pr and workspace.pr.state == "open" and workspace.pr.number
+    if type(workspace.pr) == "table" and workspace.pr.state == "open" and type(workspace.pr.number) == "number"
       and M.inside(workspace.task_root or workspace.path, repo.root) then
       local ok, pr = pcall(remote.pr_status, repo, workspace.pr.number)
       if ok and pr then

@@ -88,7 +88,10 @@ def main():
     if command[0] in ("issue", "pr") and repo_flag not in (REPO, "github.com/" + REPO):
         fail("unknown repository: %s" % repo_flag)
     body = sys.stdin.read() if one(flags, "--body-file") == "-" else one(flags, "--body")
-    issues = state["issues"]
+    issues = state.setdefault("issues", {})
+    if isinstance(issues, list):
+        issues = {}
+        state["issues"] = issues
     prs = state.setdefault("prs", {})
     if isinstance(prs, list):
         prs = {}
