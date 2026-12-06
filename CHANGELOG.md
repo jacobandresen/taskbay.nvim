@@ -4,6 +4,20 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-06
+
+Tab-scoped Snacks explorers, root detection, navigation hardening, and exhaustive navigation tests ([#68](https://github.com/jacobandresen/taskbay.nvim/issues/68)).
+
+### Changed
+
+- Reopening the Tasks panel from another tab moves it to the current tab instead of jumping back to the previous tab; dynamic keymaps refresh on `TabEnter`.
+- `core.code_window()` and `core.open()` skip `winfixbuf` sidebars and treat `acwrite` task/fields buffers as codeable.
+
+### Fixed
+
+- Snacks file explorers, `:tcd` working directories, and LazyVim root detection stay scoped to each tab's checkout across tab switches, worktree renames, and merges, without duplicating rows when `TabEnter` and `follow_file` overlap.
+- Finishing a task refreshes open main-tab explorers; deleting a task wipes clean hidden worktree buffers.
+
 ## [0.2.3] - 2026-12-06
 
 A main tab for the main checkout, a startup agent, marked Taskbay tabs, and fixes for data loss and races ([#66](https://github.com/jacobandresen/taskbay.nvim/issues/66)).
@@ -260,6 +274,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.2.4]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.0...v0.2.1
