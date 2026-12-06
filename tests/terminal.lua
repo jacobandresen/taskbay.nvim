@@ -24,6 +24,13 @@ function core.root() return root end
 function core.key() return "Space a p" end
 function core.agent() return require("taskbay.agents.pi") end
 function core.notify(message) notes[#notes + 1] = message end
+function core.hide(win)
+  if #vim.api.nvim_tabpage_list_wins(0) <= 1 then
+    vim.api.nvim_win_set_buf(win, vim.api.nvim_create_buf(true, false))
+  else
+    vim.api.nvim_win_close(win, false)
+  end
+end
 package.loaded["taskbay.core"] = core
 local agents = require("taskbay.terminal")
 
@@ -81,6 +88,14 @@ vim.cmd("vsplit")
 term.win, toggled = vim.fn.win_getid(2), nil
 agents.toggle(true)
 assert(focused and not toggled, "The agent key focuses a visible standalone agent from another window")
+vim.cmd.tabnew()
+local hidden
+function term:hide() hidden = true end
+shown, focused, toggled = 0, false, nil
+agents.toggle()
+assert(hidden and shown == 1 and focused and not toggled, "The agent key in another tab moves the standalone agent here")
+vim.cmd.tabclose()
+shown = 0
 function term:focus() end
 term.attached, term.win = false, nil
 vim.cmd("only")

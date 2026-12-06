@@ -52,8 +52,7 @@ agents run with your user's permissions.
    .tasks/NNN.json for labels, assignees, milestone, state and relations.
 2. Space a w opens the panel, the hub for everything. Enter starts a new task:
    taskbay creates <repo>-worktrees/N-title-slug on branch task/N-title-slug
-   (issue/N-... for issues) from HEAD and starts the agent in a tab of its
-   own. When the title changes, the worktree and branch are renamed once no
+   from HEAD and starts the agent in a tab of its own. When the title changes, the worktree and branch are renamed once no
    agent runs there and no file under it has unsaved changes.
 3. Rows show each agent's status (working, waiting, idle, no changes, ...) and
    checklist progress. d shows the diff, c sends an idle agent back to work,
@@ -71,7 +70,8 @@ Global keys (see "keys" in |taskbay-options|; hints follow your mappings):
 
   Space a w       the task panel
   Space a n       write a new task
-  Space a p, F6   start, show or hide the current tab's agent; Space a p
+  Space a p, F6   start, show or hide the current tab's agent (outside a task
+                  tab: a standalone agent in the repository root); Space a p
                   focuses a visible agent from another window
   Space a v       the current task's text
   Space a s       send the file or selection to the agent (while one runs)
@@ -94,7 +94,8 @@ In the panel (? shows the same list):
 
 In the agent's window you type into the agent: entering the window (window
 keys, a mouse click, Space a p) lands in its input. Ctrl-\ Ctrl-n leaves the
-input for window keys and scrolling; F6 hides the agent.
+input for window keys and scrolling; F6 hides the agent. An agent shows in
+one window, at most one per tab; files opened over it open beside it.
 
 In a task buffer: |:write| saves, Tab flips to its fields, Space a e asks the
 task's agent to revise the text, Space a P publishes a tracker draft.
@@ -122,7 +123,8 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
 
 :TaskbaySync[!] [all|open|closed]                               *:TaskbaySync*
     Sync remote issues (all states by default) into local tasks: imports new
-    issues, updates unmodified existing ones and preserves local edits. With
+    issues and updates text and fields not edited locally; a field changed on
+    both sides keeps the local value and is reported. With
     !, enable the issue tracker integration first if off.
 
 :TaskbayExport                                                *:TaskbayExport*

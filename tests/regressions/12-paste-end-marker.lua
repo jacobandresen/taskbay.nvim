@@ -11,7 +11,7 @@ end
 T.case("one end-of-paste marker, at the end", function()
   local workspace = prepare("Paste")
   local job = T.start(workspace)
-  core.paste(workspace, "first\27[201~\rsecond")
+  core.paste(workspace, "first\27[201~\r\27[20\27[201~1~\rsecond") -- also a nested marker
   vim.api.nvim_chan_send(job.channel, "\n") -- the stand-in reads whole lines
   assert(vim.wait(3000, function() return T.received(workspace):find("second", 1, true) ~= nil end, 10))
   local received = T.received(workspace)

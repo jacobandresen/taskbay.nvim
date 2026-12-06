@@ -42,9 +42,9 @@ H.run("taskbay harness: invariants, layouts, repositories, diff and fields drive
     vim.cmd.stopinsert()
   ]], H.repo)
   H.invariants()
-  lua("vim.wo[vim.fn.win_findbuf(require('taskbay.core').jobs.harness.buf)[1]].winfixbuf = false")
-  fails(H.invariants, "is not pinned")
-  lua("vim.wo[vim.fn.win_findbuf(require('taskbay.core').jobs.harness.buf)[1]].winfixbuf = true")
+  lua("vim.api.nvim_set_current_win(vim.fn.win_findbuf(require('taskbay.core').jobs.harness.buf)[1]) vim.cmd('noautocmd split')")
+  fails(H.invariants, "agent shown twice")
+  lua("vim.cmd('noautocmd close')")
 
   H.layout("agent_only")
   assert(lua([[return #vim.tbl_filter(function(win) return vim.api.nvim_win_get_config(win).relative == "" end,

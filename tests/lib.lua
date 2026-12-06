@@ -140,6 +140,7 @@ end
 function T.job(workspace)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "hide"
+  vim.b[buf].taskbay_agent = true
   local job = { buf = buf, activity = "idle" }
   vim.api.nvim_buf_call(buf, function()
     job.channel = vim.fn.jobstart({ "sleep", "30" }, {

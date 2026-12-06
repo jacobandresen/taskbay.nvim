@@ -31,24 +31,29 @@ local function tasks() return require("taskbay.store") end
 -- gh prints JSON null for missing values; decode those as nil, not vim.NIL.
 local function decode(text) return vim.json.decode(text, { luanil = { object = true, array = true } }) end
 local function slug(target) return target.host .. "/" .. target.repo end
-local function names(list, key) return vim.tbl_map(function(entry) return entry[key] end, list or {}) end
+local function names(list, key)
+  return type(list) == "table" and vim.tbl_map(function(entry) return entry[key] end, list) or {}
+end
+-- Old sidecars may hold JSON null (vim.NIL) for any value: read those as missing.
+local function text(value) return type(value) == "string" and value or nil end
+local function field(value, key) return type(value) == "table" and text(value[key]) or nil end
 
 function M.normalise(raw)
   return {
     -- Issues written in a browser can have CRLF line endings; tasks use \n.
     number = raw.number,
-    title = raw.title and (raw.title:gsub("\r", "")),
-    body = ((raw.body or ""):gsub("\r\n", "\n")),
-    url = raw.url,
-    state = (raw.state or "open"):lower(), -- gh reports OPEN / CLOSED
+    title = text(raw.title) and (raw.title:gsub("\r", "")),
+    body = ((text(raw.body) or ""):gsub("\r\n?", "\n")), -- a lone CR too: task files cannot keep it
+    url = text(raw.url),
+    state = (text(raw.state) or "open"):lower(), -- gh reports OPEN / CLOSED
     labels = names(raw.labels, "name"),
     assignees = names(raw.assignees, "login"),
-    milestone = raw.milestone and raw.milestone.title,
-    author = raw.author and raw.author.login,
-    created_at = raw.createdAt,
-    updated_at = raw.updatedAt,
-    closed_at = raw.closedAt,
-    comments = raw.comments and #raw.comments,
+    milestone = field(raw.milestone, "title"),
+    author = field(raw.author, "login"),
+    created_at = text(raw.createdAt),
+    updated_at = text(raw.updatedAt),
+    closed_at = text(raw.closedAt),
+    comments = type(raw.comments) == "table" and #raw.comments or nil,
     raw = raw,
   }
 end
@@ -62,12 +67,14 @@ function M.repository(root)
 end
 
 function M.list(repo, query, limit, opts)
-  local fields = opts and opts.full and FULL_FIELDS or LIST_FIELDS
-  local argv = { "gh", "issue", "list", "--repo", slug(repo), "--limit", tostring(limit), "--json", fields }
-  if opts and opts.state then vim.list_extend(argv, { "--state", opts.state }) end
-  if opts and opts.assignee then vim.list_extend(argv, { "--assignee", opts.assignee }) end
+  opts = opts or {}
+  local argv = { "gh", "issue", "list", "--repo", slug(repo), "--limit", tostring(limit),
+    "--json", opts.full and FULL_FIELDS or LIST_FIELDS }
+  if opts.state then vim.list_extend(argv, { "--state", opts.state }) end
+  if opts.assignee then vim.list_extend(argv, { "--assignee", opts.assignee }) end
   if query and query ~= "" then vim.list_extend(argv, { "--search", query }) end
-  return vim.tbl_map(M.normalise, decode(core().run(argv, repo.root).stdout))
+  -- A full listing (sync) fetches up to 1000 issues with bodies: it gets the long timeout.
+  return vim.tbl_map(M.normalise, decode(core().run(argv, repo.root, false, nil, opts.full and core().long or nil).stdout))
 end
 
 function M.get(target)
@@ -83,25 +90,19 @@ function M.update(target, title, body, changes)
     "gh", "issue", "edit", tostring(target.number), "--repo", slug(target),
     "--title", title, "--body-file", "-",
   }
-  local list_flags = {
-    add_labels = "--add-label",
-    remove_labels = "--remove-label",
-    add_assignees = "--add-assignee",
-    remove_assignees = "--remove-assignee",
-  }
+  local list_flags = { add_labels = "--add-label", remove_labels = "--remove-label",
+    add_assignees = "--add-assignee", remove_assignees = "--remove-assignee" }
   for key, flag in pairs(list_flags) do
     for _, value in ipairs(changes[key] or {}) do vim.list_extend(argv, { flag, value }) end
   end
   if changes.milestone then
-    local flag = changes.milestone == "" and { "--remove-milestone" } or { "--milestone", changes.milestone }
-    vim.list_extend(argv, flag)
+    vim.list_extend(argv, changes.milestone == "" and { "--remove-milestone" } or { "--milestone", changes.milestone })
   end
   local cwd = target.path or target.root
   core().run(argv, cwd, false, body, core().long)
   -- gh issue edit has no state flag: state changes are gh issue close / reopen.
   if changes.state then
-    local action = changes.state == "closed" and "close" or "reopen"
-    core().run({ "gh", "issue", action, tostring(target.number), "--repo", slug(target) }, cwd, false, nil, core().long)
+    core().run({ "gh", "issue", changes.state == "closed" and "close" or "reopen", tostring(target.number), "--repo", slug(target) }, cwd, false, nil, core().long)
   end
 end
 

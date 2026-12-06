@@ -23,13 +23,7 @@ local function imported_map(root)
 end
 
 local function issue_target(repo, number, path)
-  return {
-    source = repo.source,
-    host = repo.host,
-    repo = repo.repo,
-    number = number,
-    path = path,
-  }
+  return { source = repo.source, host = repo.host, repo = repo.repo, number = number, path = path }
 end
 
 local function preview_lines(issue)
@@ -37,11 +31,8 @@ local function preview_lines(issue)
   local meta = {}
   if issue.state then meta[#meta + 1] = "state: " .. issue.state end
   if issue.author then meta[#meta + 1] = "author: @" .. issue.author end
-  if issue.labels and #issue.labels > 0 then
-    meta[#meta + 1] = "labels: " .. table.concat(issue.labels, ", ")
-  end
-  if issue.assignees and #issue.assignees > 0 then
-    meta[#meta + 1] = "assignees: " .. table.concat(issue.assignees, ", ")
+  for _, key in ipairs({ "labels", "assignees" }) do
+    if issue[key] and #issue[key] > 0 then meta[#meta + 1] = key .. ": " .. table.concat(issue[key], ", ") end
   end
   if issue.milestone then meta[#meta + 1] = "milestone: " .. issue.milestone end
   if issue.comments and issue.comments > 0 then meta[#meta + 1] = "comments: " .. issue.comments end
@@ -112,11 +103,15 @@ function M.import_picker(repository, query, limit, opts)
         if item._detail then return show_issue(ctx, item._detail) end
         ctx.preview:set_lines({ "# " .. core.clean(item.title), "", "Loading issue..." })
         ctx.preview:highlight({ ft = "markdown" })
+        -- The user moved on or closed the picker: the preview is no longer this item's.
+        local function stale()
+          return ctx.picker.closed or ctx.picker:current() ~= item or not ctx.preview.win:valid()
+        end
         vim.defer_fn(function()
-          if ctx.picker.closed or ctx.picker:current() ~= item or not ctx.preview.win:valid() then return end
+          if stale() then return end
           core.task(function()
             local ok, issue = pcall(tasks.get, issue_target(repo, item.number, repo.root))
-            if ctx.picker.closed or ctx.picker:current() ~= item or not ctx.preview.win:valid() then return end
+            if stale() then return end
             if not ok then
               ctx.preview:set_lines({ "Failed to load issue:", core.clean(tostring(issue)) })
               return
@@ -126,31 +121,11 @@ function M.import_picker(repository, query, limit, opts)
           end)
         end, 120)
       end,
-      layout = {
-        layout = {
-          box = "horizontal",
-          width = 0,
-          height = 0.85,
-          {
-            box = "vertical",
-            width = vim.o.columns < 100 and 0.45 or 0.4,
-            border = true,
-            title = "{title}",
-            { win = "input", height = 1, border = "bottom" },
-            { win = "list", border = "none" },
-          },
-          {
-            win = "preview",
-            title = "{preview}",
-            border = true,
-            footer = (" Enter import  Tab select  C-o view  C-s search  %s  %s  C-l more "):format(
-              opts.assignee and "C-a everyone" or "C-a mine",
-              opts.state == "all" and "C-t open" or "C-t all"
-            ),
-            footer_pos = "center",
-          },
-        },
-      },
+      layout = core.picker_layout(vim.o.columns < 100 and 0.45 or 0.4, 0.85,
+        (" Enter import  Tab select  C-o view  C-s search  %s  %s  C-l more "):format(
+          opts.assignee and "C-a everyone" or "C-a mine",
+          opts.state == "all" and "C-t open" or "C-t all"
+        )),
       confirm = function(picker)
         local selected = picker:selected({ fallback = true })
         picker:close()
@@ -199,48 +174,56 @@ function M.import_picker(repository, query, limit, opts)
   end)
 end
 
-local copying = false
+-- Imports and syncs can enable the integration on demand (:TaskbayImport!, :TaskbaySync!).
+local function enable_remote(enable)
+  if enable and not core.settings().remote_enabled then require("taskbay.ui").toggle_remote() end
+  return core.require_remote()
+end
+
+local copying = {}
 local function copy_task(fn)
-  return core.task(function()
-    assert(not copying, "A task copy is already in progress")
-    copying = true
-    local ok, err = pcall(fn)
-    copying = false
-    if not ok then error(err, 0) end
-  end)
+  return core.task(function() core.serial(copying, 1, "A task copy is already in progress", fn) end)
 end
 
 -- Copy remote issues into the local .tasks store after confirmation. The tracker's
 -- own issue data goes verbatim into the sidecar, so nothing from the original is dropped.
+-- synced_fields holds the issue's field values as of the last sync: a field edited locally since
+-- then keeps its local value (a conflict when the issue changed it too). Returns meta, conflict.
+local SYNCED_FIELDS = { "labels", "assignees", "milestone", "state" }
+-- Unset reads as the field's default: a task never given labels has the same labels as {}.
+local DEFAULTS = { labels = {}, assignees = {}, state = "open" }
+local function same(key, a, b)
+  if a == nil then a = DEFAULTS[key] end
+  if b == nil then b = DEFAULTS[key] end
+  return vim.deep_equal(a, b)
+end
 local function meta_for_issue(origin, issue, existing)
   local meta = vim.deepcopy(existing or {})
-  meta.origin = origin
-  meta.labels = issue.labels or {}
-  meta.assignees = issue.assignees or {}
-  meta.milestone = issue.milestone
-  meta.state = issue.state
+  local base = type(meta.synced_fields) == "table" and meta.synced_fields or nil
+  local remote = { labels = issue.labels or {}, assignees = issue.assignees or {}, milestone = issue.milestone,
+    state = issue.state }
+  local conflict = false
+  meta.origin, meta.synced_fields = origin, {}
+  for _, key in ipairs(SYNCED_FIELDS) do
+    if base and not same(key, meta[key], base[key]) then
+      meta.synced_fields[key] = base[key]
+      conflict = conflict or not same(key, remote[key], base[key])
+    else
+      meta[key], meta.synced_fields[key] = remote[key], remote[key]
+    end
+  end
   meta.relations = meta.relations or {}
   meta.synced = { title = issue.title, body = issue.body or "" }
-  meta.details = {
-    author = issue.author,
-    created_at = issue.created_at,
-    updated_at = issue.updated_at,
-    closed_at = issue.closed_at,
-    comments = issue.comments,
-  }
+  meta.details = require("taskbay.fields").details(issue)
   meta.issue = issue.raw -- the tracker's verbatim data; the fields above are editable views
-  return meta
+  return meta, conflict
 end
 
-local function local_target_for(local_repo, number)
-  return {
-    source = "local",
-    task_root = local_repo.root,
-    repo = local_repo.repo,
-    host = "local",
-    number = number,
-    path = local_repo.root,
-  }
+-- A new local task holding a copy of a remote issue.
+local function import_issue(local_repo, origin, issue)
+  local created = tasks.create(local_repo, issue.title, issue.body)
+  tasks.set_meta(created, (meta_for_issue(origin, issue)))
+  return created
 end
 
 local function unique_items(repo, items, imported)
@@ -267,7 +250,7 @@ local function import_now(repo, items)
   if #fresh == 0 then
     if #skipped == 1 then
       local ids = skipped[1].local_ids
-      require("taskbay.editor").open(local_target_for(local_repo, ids[1]))
+      require("taskbay.editor").open(tasks.local_target(local_repo, ids[1]))
       core.notify(("#%d is already imported as local #%s"):format(skipped[1].number, table.concat(ids, ", #")),
         vim.log.levels.WARN)
     else
@@ -285,27 +268,15 @@ local function import_now(repo, items)
   local what = #fetched == 1
       and ("%s issue #%d in %s?"):format(tasks.driver(repo).title, fetched[1].number, repo.repo)
     or (#fetched .. " issues in " .. repo.repo .. "?")
-  local skipped_note = ""
-  if #skipped > 0 then
-    local parts = {}
-    for _, entry in ipairs(skipped) do
-      parts[#parts + 1] = ("#%d (local #%s)"):format(entry.number, table.concat(entry.local_ids, ", #"))
-    end
-    skipped_note = "\n\nSkipping already imported: " .. table.concat(parts, ", ")
-  end
+  local skipped_note = #skipped > 0 and ("\n\nSkipping already imported: " .. table.concat(vim.tbl_map(function(entry)
+    return ("#%d (local #%s)"):format(entry.number, table.concat(entry.local_ids, ", #"))
+  end, skipped), ", ")) or ""
   local destination = vim.fn.fnamemodify(local_repo.root, ":~") .. "/.tasks/?"
   if core.choose({ "Cancel", "Import as local task" }, "Copy " .. what .. " into " .. destination .. skipped_note)
-    ~= "Import as local task"
-  then
-    return
-  end
+    ~= "Import as local task" then return end
   local last
   for _, entry in ipairs(fetched) do
-    local issue = entry.issue
-    local origin = tasks.identity(issue_target(repo, entry.number))
-    local imported_task = tasks.create(local_repo, issue.title, issue.body)
-    tasks.set_meta(imported_task, meta_for_issue(origin, issue))
-    last = imported_task
+    last = import_issue(local_repo, tasks.identity(issue_target(repo, entry.number)), entry.issue)
   end
   if last then require("taskbay.editor").open(last) end
   core.changed()
@@ -317,31 +288,24 @@ local function reload_synced_buffer(old_path, target)
   local buf = vim.fn.bufnr(old_path)
   if buf < 0 or not vim.api.nvim_buf_is_loaded(buf) then return end
   local new_path = tasks.file(target)
-  vim.b[buf].taskbay_renaming = true
-  -- A failed reload must not leave the flag set: later saves would skip rename and refresh.
-  local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
+  local editor = require("taskbay.editor")
+  assert(editor.quietly(buf, function()
     if new_path ~= old_path then vim.cmd("silent keepalt file " .. vim.fn.fnameescape(new_path)) end
     vim.cmd("silent edit!")
-  end)
-  vim.b[buf].taskbay_renaming = false
-  assert(ok, err)
-  local info = vim.b[buf].taskbay_task
-  if info then
-    info.target.task_file, info.target.title = target.task_file, target.title
-    vim.b[buf].taskbay_task = info
-  end
+  end))
+  editor.retarget(buf, { task_file = target.task_file, title = target.title })
   require("taskbay.fields").decorate(buf, target)
 end
 
 local function sync_existing(local_repo, local_id, origin, issue)
-  local target = local_target_for(local_repo, local_id)
+  local target = tasks.local_target(local_repo, local_id)
   local existing = tasks.get(target)
   target.task_file = existing.task_file
   local old_meta = existing.meta or {}
-  local next_meta = meta_for_issue(origin, issue, old_meta)
+  local next_meta, conflict = meta_for_issue(origin, issue, old_meta)
   local remote_title, remote_body = issue.title, issue.body or ""
   local local_title, local_body = existing.title, existing.body or ""
-  local text_updated, conflict = false, false
+  local text_updated = false
   if local_title ~= remote_title or local_body ~= remote_body then
     local buf = vim.fn.bufnr(existing.url)
     local dirty = buf >= 0 and vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified
@@ -349,22 +313,20 @@ local function sync_existing(local_repo, local_id, origin, issue)
     -- With no baseline at all the local text is kept: it may hold edits.
     local raw = type(old_meta.issue) == "table" and type(old_meta.issue.title) == "string" and old_meta.issue or nil
     local synced = old_meta.synced
-      or (raw and { title = (raw.title:gsub("\r", "")), body = ((raw.body or ""):gsub("\r\n", "\n")) }) or nil
+      or (raw and { title = (raw.title:gsub("\r", "")), body = ((raw.body or ""):gsub("\r\n?", "\n")) }) or nil
     local local_edited = not synced or local_title ~= synced.title or local_body ~= synced.body
     if dirty or local_edited then
       next_meta.synced = synced
-      conflict = not synced or remote_title ~= synced.title or remote_body ~= synced.body
+      conflict = conflict or not synced or remote_title ~= synced.title or remote_body ~= synced.body
     else
       tasks.update(target, remote_title, remote_body)
       target.title = core.clean(remote_title)
       reload_synced_buffer(existing.url, target)
       local progress = tasks.actions({ body = remote_body })
-      for _, workspace in pairs(core.workspaces) do
-        if tasks.identity(workspace) == tasks.identity(target) then
-          workspace.title, workspace.task_file = target.title, target.task_file
-          workspace.actions_done, workspace.actions_total = progress.done, progress.total
-          core.save(workspace)
-        end
+      for _, workspace in ipairs(core.workspaces_of(target)) do
+        workspace.title, workspace.task_file = target.title, target.task_file
+        workspace.actions_done, workspace.actions_total = progress.done, progress.total
+        core.save(workspace)
       end
       text_updated = true
     end
@@ -378,8 +340,7 @@ end
 function M.sync_issues(repository, opts)
   opts = opts or {}
   local root = repository and repository.root or core.root()
-  if opts.enable and not core.settings().remote_enabled then require("taskbay.ui").toggle_remote() end
-  if not core.require_remote() then return end
+  if not enable_remote(opts.enable) then return end
   local state = opts.state or "all"
   return copy_task(function()
     assert(state == "all" or state == "open" or state == "closed",
@@ -396,31 +357,24 @@ function M.sync_issues(repository, opts)
     local imported = imported_map(local_repo.root)
     local fresh, existing = unique_items(repo, items, imported)
     local destination = vim.fn.fnamemodify(local_repo.root, ":~") .. "/.tasks/?"
+    local total = #fresh + #existing
     local prompt = ("Sync %d %s %s into %s\n\n%d new to import, %d existing to check for updates."):format(
-      #fresh + #existing,
-      remote.title,
-      (#fresh + #existing) == 1 and "issue" or "issues",
-      destination,
-      #fresh,
-      #existing
-    )
+      total, remote.title, total == 1 and "issue" or "issues", destination, #fresh, #existing)
     if core.choose({ "Cancel", "Sync issues" }, prompt) ~= "Sync issues" then return end
     local created_count, updated_count, unchanged_count, conflict_count = 0, 0, 0, 0
-    local failures = {}
-    local seen = {}
+    local failures, seen = {}, {}
     for _, item in ipairs(items) do
-      -- One broken task (a task file deleted outside Taskbay) is reported; the rest still sync.
-      local synced, sync_error = pcall(function()
       if not seen[item.number] then
         seen[item.number] = true
-        local issue = item.body ~= nil and item or tasks.get(issue_target(repo, item.number, repo.root))
-        local origin = tasks.identity(issue_target(repo, item.number))
-        if not imported[origin] then
-          local created = tasks.create(local_repo, issue.title, issue.body)
-          tasks.set_meta(created, meta_for_issue(origin, issue))
-          imported[origin] = { created.number }
-          created_count = created_count + 1
-        else
+        -- One broken task (a task file deleted outside Taskbay) is reported; the rest still sync.
+        local synced, sync_error = pcall(function()
+          local issue = item.body ~= nil and item or tasks.get(issue_target(repo, item.number, repo.root))
+          local origin = tasks.identity(issue_target(repo, item.number))
+          if not imported[origin] then
+            imported[origin] = { import_issue(local_repo, origin, issue).number }
+            created_count = created_count + 1
+            return
+          end
           local updated, conflict = sync_existing(local_repo, imported[origin][1], origin, issue)
           if conflict then conflict_count = conflict_count + 1 end
           if updated then
@@ -428,10 +382,9 @@ function M.sync_issues(repository, opts)
           elseif not conflict then
             unchanged_count = unchanged_count + 1
           end
-        end
+        end)
+        if not synced then failures[#failures + 1] = "#" .. item.number .. ": " .. tostring(sync_error) end
       end
-      end)
-      if not synced then failures[#failures + 1] = "#" .. item.number .. ": " .. tostring(sync_error) end
     end
     core.changed()
     if #failures > 0 then
@@ -454,21 +407,18 @@ end
 local function resolve_target(spec, root)
   local text = vim.trim(tostring(spec))
   local number = text:match("^#?(%d+)$")
-  if number then
-    local id = tonumber(number)
-    assert(tasks.valid_id(id), "Enter a positive issue number")
-    return core.repository(root, core.settings().remote), id
-  end
   local host, slug, url_number, tail = text:match("^https?://([^/]+)/([^/]+/[^/]+)/issues/(%d+)(.*)$")
-  if host and (tail == "" or tail:match("^[/#?]")) then
-    local id = tonumber(url_number)
-    assert(tasks.valid_id(id), "Enter a positive issue number")
-    local repo = core.repository(root, core.settings().remote)
+  if not (number or host and (tail == "" or tail:match("^[/#?]"))) then
+    error("Enter a positive issue number or " .. core.remote().title .. " issue URL", 0)
+  end
+  local id = tonumber(number or url_number)
+  assert(tasks.valid_id(id), "Enter a positive issue number")
+  local repo = core.repository(root, core.settings().remote)
+  if host then
     assert(host == repo.host and slug == repo.repo,
       ("Issue URL belongs to %s/%s, not %s/%s"):format(host, slug, repo.host, repo.repo))
-    return repo, id
   end
-  error("Enter a positive issue number or " .. core.remote().title .. " issue URL", 0)
+  return repo, id
 end
 
 -- Import by number or URL (:TaskbayImport 42, or from an open remote issue workspace); without
@@ -477,8 +427,7 @@ end
 function M.import_task(number, enable)
   local current = core.current()
   local root = core.root()
-  if enable and not core.settings().remote_enabled then require("taskbay.ui").toggle_remote() end
-  if not core.require_remote() then return end
+  if not enable_remote(enable) then return end
   if not number and current and current.source ~= "local" then
     return copy_task(function()
       import_now({ source = current.source, repo = current.repo, host = current.host }, { current })
@@ -519,6 +468,8 @@ function M.export_task(target)
       if meta.origin then return end
       meta.origin = tasks.identity(created)
       meta.synced = { title = task.title, body = task.body or "" }
+      -- The new issue has none of the local fields: they are local edits, not to be synced away.
+      meta.synced_fields = { labels = {}, assignees = {}, state = "open" }
       tasks.set_meta(target, meta)
     end)
     core.notify("Created " .. tasks.label(created) .. ": " .. created.url
