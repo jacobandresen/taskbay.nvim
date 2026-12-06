@@ -4,6 +4,10 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-06
+
+One window per agent, files opened beside it, and hardening of sync, the panel and per-task actions ([#64](https://github.com/jacobandresen/taskbay.nvim/issues/64)).
+
 ### Changed
 
 - A file opened over an agent window (explorer, picker, `:edit`), including the standalone agent's, opens in a code window beside it, never in the quickfix list, an explorer sidebar or a preview window.
@@ -213,6 +217,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.2.2]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.11...v0.2.0
 [0.1.11]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.1.10...v0.1.11
