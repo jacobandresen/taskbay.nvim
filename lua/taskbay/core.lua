@@ -1090,8 +1090,20 @@ end
 -- Identifies the task text an agent was given, to notice later edits.
 function M.task_hash(task) return vim.fn.sha256((task.title or "") .. "\0" .. (task.body or "")) end
 
+local function unchecked_section(task)
+  local items = tasks.unchecked(task, 3)
+  return #items > 0 and ("\n\nNext unchecked actions:\n" .. table.concat(items, "\n")) or ""
+end
+
 local function send_update(workspace, task)
-  local text = "The task description was updated. Updated task:\n\n# " .. task.title .. "\n\n" .. task.body
+  local body = task.body or ""
+  local summary = body
+  if #body > 1500 then
+    summary = body:sub(1, 1500)
+      .. (workspace.source == "local" and ("\n\n... (truncated; read " .. tasks.file(workspace) .. " if needed)") or "\n\n... (truncated)")
+      .. unchecked_section(task)
+  end
+  local text = "The task description was updated. Updated task:\n\n# " .. task.title .. "\n\n" .. summary
     .. "\n\nContinue with the updated task in this worktree; keep work that still applies."
   -- Unsent, the old hash stays so the next resume sends the update again.
   if not M.paste(workspace, text, true) then return end
@@ -1136,7 +1148,9 @@ local function task_prompt(workspace, issue, agent)
       .. "\n- Run `git status -s` and `git diff --stat` first (inspect diffs only for files you need)."
       .. "\n- Keep completed work, state what remains, and continue without redoing finished steps."
   end
+  local multi_step = #tasks.unchecked(issue or {}, 2) > 1 or (workspace.restarts or 0) > 0
   parts[#parts + 1] = "## Rules\n- Complete `- [ ]` items one by one (if none exist, list concrete actions first, then complete them)."
+    .. (multi_step and "\n- Focus on one `- [ ]` item per turn; run /compact if context grows large." or "")
     .. "\n- Stay within this task's scope; do not start background processes."
     .. "\n- Run relevant tests with a timeout and report actual results."
     .. "\n- Leave changes for human review: do not commit, merge, push, close issues, install dependencies, or remove worktrees."
@@ -1603,6 +1617,15 @@ function M.continue(workspace)
       and "Your last turn left the worktree unchanged, so the task is not done. Implement it now in this "
         .. "worktree with your tools, then report what changed."
     or "Continue this task where you left off in this worktree, then report what changed."
+  if workspace.source == "local" then
+    local ok, task = pcall(tasks.get, workspace)
+    if ok and task then
+      text = text .. unchecked_section(task)
+      if tasks.actions(task).done >= 3 then
+        text = text .. "\n(Run /compact first if your context is getting full.)"
+      end
+    end
+  end
   assert(M.paste(workspace, text, true), "The agent exited before it could be asked to continue")
   -- Until the agent's next snapshot: a second c must not ask again.
   job.activity = "working"

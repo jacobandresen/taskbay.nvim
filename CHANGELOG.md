@@ -4,6 +4,16 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-06
+
+Checklist-driven continuation, truncated live task updates, and `/compact` hints for small models.
+
+### Changed
+
+- `M.continue()` appends up to 3 unchecked `- [ ]` items (`tasks.unchecked`) for local tasks, plus a `/compact` reminder once 3 or more items are done.
+- Live task updates (`send_update`) truncate bodies over 1,500 characters (linking to the task file) and surface the next unchecked `- [ ]` items.
+- Multi-step and restarted `task_prompt()` runs include a one-item-per-turn and `/compact` rule.
+
 ## [0.2.5] - 2026-12-06
 
 Drop subagents and the review action; optimize prompts for small models ([#70](https://github.com/jacobandresen/taskbay.nvim/issues/70)).
@@ -287,6 +297,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.2.6]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.2...v0.2.3
