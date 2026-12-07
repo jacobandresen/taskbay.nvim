@@ -49,12 +49,6 @@ assert(vim.system({ "git", "-C", root, "remote", "add", "origin", origin }):wait
 assert(vim.system({ "git", "-C", root, "push", "-u", "origin", "main" }):wait().code == 0)
 vim.cmd.cd(vim.fn.fnameescape(root))
 
-local function read_calls()
-  local path = stub_dir .. "/calls.jsonl"
-  if not vim.uv.fs_stat(path) then return {} end
-  return vim.tbl_map(vim.json.decode, vim.fn.readfile(path))
-end
-
 T.case("gating: remote_enabled, finish_mode validation, and offline fallback", function()
   local ws = T.prepare(repository, "Gated task")
   core.open(ws)
@@ -64,12 +58,12 @@ T.case("gating: remote_enabled, finish_mode validation, and offline fallback", f
   vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = false, finish_mode = "ask" })
   local seen_choices
   local orig_choose = core.choose
-  core.choose = function(choices, message)
+  rawset(core, "choose", function(choices)
     seen_choices = choices
     return "Cancel"
-  end
+  end)
   T.await(function() core.finish(ws) end)
-  core.choose = orig_choose
+  rawset(core, "choose", orig_choose)
   assert(vim.deep_equal(seen_choices, { "Cancel", "Commit and merge" }), vim.inspect(seen_choices))
   assert(vim.api.nvim_tabpage_is_valid(task_tab))
 
@@ -87,12 +81,12 @@ T.case("gating: remote_enabled, finish_mode validation, and offline fallback", f
   vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay or {}, { remote_enabled = true, finish_mode = "ask" })
   local orig_gh_dir = vim.env.GH_STUB_DIR
   vim.env.GH_STUB_DIR = T.temp .. "/missing-gh"
-  core.choose = function(choices)
+  rawset(core, "choose", function(choices)
     seen_choices = choices
     return "Cancel"
-  end
+  end)
   T.await(function() core.finish(ws) end)
-  core.choose = orig_choose
+  rawset(core, "choose", orig_choose)
   vim.env.GH_STUB_DIR = orig_gh_dir
   assert(vim.deep_equal(seen_choices, { "Cancel", "Commit and merge" }), vim.inspect(seen_choices))
 end)
@@ -141,12 +135,12 @@ T.case("finish via PR pushes branch, creates PR with linked issue, closes tab, a
   T.write(ws.path .. "/feature.txt", { "v2" })
   local pr_choices
   local orig_choose = core.choose
-  core.choose = function(choices)
+  rawset(core, "choose", function(choices)
     pr_choices = choices
     return choices[2]
-  end
+  end)
   T.await(function() core.finish(ws) end)
-  core.choose = orig_choose
+  rawset(core, "choose", orig_choose)
 
   assert(vim.deep_equal(pr_choices, { "Cancel", "Commit, push and open PR" }), vim.inspect(pr_choices))
   assert(not vim.api.nvim_tabpage_is_valid(task_tab_2), "Reopened tab must close after updating PR")

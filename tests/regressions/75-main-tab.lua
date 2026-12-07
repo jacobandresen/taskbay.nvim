@@ -1,7 +1,7 @@
 -- #75: a tab for the main checkout always exists beside task tabs, its agent works in the main
 -- checkout, and finishing a task reloads the main checkout's buffers of the merged files.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-75" })
-local core, tasks, ui = require("taskbay.core"), require("taskbay.store"), require("taskbay.ui")
+local core, ui = require("taskbay.core"), require("taskbay.ui")
 T.snacks()
 core.setup()
 local repository = T.create_repository("repo")

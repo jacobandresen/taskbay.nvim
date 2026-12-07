@@ -87,15 +87,15 @@ function M.fields(target)
     return result
   end
   local _, baseline_path = editor().paths(target)
-  local base = core.read_json(baseline_path)
+  local base = editor().read_baseline(baseline_path)
   local issue = base.issue or {}
   -- Saved Fields replace the issue's values as a whole (a cleared milestone stays cleared).
   local result = editable_from(base.fields or issue)
   result.readonly = vim.tbl_extend("force", M.details(issue), { origin = identity(target) })
   result.write = function(values, rendered)
-    base = core.read_json(baseline_path)
+    base = editor().read_baseline(baseline_path)
     base.fields = merge(editable_from(base.fields or base.issue or {}), values, rendered)
-    core.write(baseline_path, vim.json.encode(base))
+    core.write(assert(baseline_path), vim.json.encode(base))
   end
   return result
 end
@@ -135,8 +135,12 @@ function M.render(target, fields)
 end
 
 local function split_values(text)
-  return vim.tbl_filter(function(value) return value ~= "" end,
-    vim.tbl_map(vim.trim, vim.split(text, ",", { plain = true })))
+  local out, seen = {}, {}
+  for _, raw in ipairs(vim.split(text, ",", { plain = true })) do
+    local value = vim.trim(raw)
+    if value ~= "" and not seen[value] then seen[value], out[#out + 1] = true, value end
+  end
+  return out
 end
 
 -- Parse edited buffer lines back into a values table. Each relation belongs to
@@ -155,8 +159,9 @@ function M.values(lines)
       elseif key == "milestone" then
         values.milestone = rest ~= "" and rest or nil
       elseif key == "state" then
-        assert(STATE[rest] ~= nil, "state must be open or closed")
-        values.state = rest ~= "" and rest or "open"
+        local state = rest:lower()
+        assert(STATE[state] ~= nil, "state must be open or closed")
+        values.state = state ~= "" and state or "open"
       elseif KIND_OF[key] then
         for _, text in ipairs(split_values(rest)) do
           values.relations[#values.relations + 1] = { kind = KIND_OF[key], target = text }
@@ -188,7 +193,7 @@ function M.open(target)
   if target.source ~= "local" then
     -- A remote draft's fields live on its baseline; make sure it exists first.
     local _, baseline = editor().paths(target)
-    if not vim.uv.fs_stat(baseline) then
+    if not (baseline and vim.uv.fs_stat(baseline)) then
       return core.notify("Open the issue first (Ctrl-o in the import picker); press Tab there for Fields",
         vim.log.levels.INFO)
     end
@@ -197,7 +202,7 @@ function M.open(target)
     local fields = M.fields(target)
     local lines = M.render(target, fields)
     local name = "task://fields/" .. vim.fn.sha256(identity(target))
-    local buf = vim.fn.bufnr(name)
+    local buf = core.find_buffer(name)
     local existing = buf >= 0
     -- The rendered values are what a save compares against: only fields edited since are written.
     local function show(rendered_lines)

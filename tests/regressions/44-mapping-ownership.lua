@@ -5,7 +5,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
 local terminal = require("taskbay.terminal")
 local keys = require("taskbay.core").settings().keys
 local active = false
-terminal.available = function() return active end
+rawset(terminal, "available", function() return active end)
 local function mapped(key, mode) return vim.fn.maparg(key, mode or "n", false, true) end
 local function refresh(available)
   active = available

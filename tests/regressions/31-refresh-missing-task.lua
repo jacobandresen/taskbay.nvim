@@ -2,7 +2,7 @@
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-31" })
 local core, tasks = require("taskbay.core"), require("taskbay.store")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = setmetatable({ detectors = {}, cache = {} }, { __call = function() return repository.root end }) }
+T.root(repository.root)
 
 T.case("core.refresh reports missing task files once and still counts worktree changes", function()
   local task = tasks.create(repository, "Vanishing task")

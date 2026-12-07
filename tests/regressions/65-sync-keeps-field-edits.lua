@@ -4,7 +4,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
   name = "regression-65", settings = { remote = "fake", remote_enabled = true },
 })
 local root = T.create_repository("repo", {}).root
-_G.LazyVim = { root = setmetatable({}, { __call = function() return root end }) }
+T.root(root)
 local issue = { number = 7, title = "Tracker issue", body = "Body.", state = "open", labels = { "triage" },
   assignees = {}, raw = { iid = 7 } }
 package.loaded["taskbay.remotes.fake"] = {
@@ -18,7 +18,7 @@ package.loaded["taskbay.remotes.fake"] = {
   get = function() return vim.deepcopy(issue) end,
 }
 local core, tasks, remote = require("taskbay.core"), require("taskbay.store"), require("taskbay.remote")
-core.choose = function(items) return items[2] end
+rawset(core, "choose", function(items) return items[2] end)
 local target = tasks.local_target({ root = root, repo = "repo" }, 1)
 -- Imports and syncs run in their own task: wait for the notification that ends one.
 local function finish(fn, text)

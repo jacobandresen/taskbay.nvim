@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -10,7 +10,16 @@ export default function (pi: ExtensionAPI) {
     // An unreadable snapshot only means numbering restarts; it must not keep the extension from loading.
     try {
       const previous = JSON.parse(readFileSync(file, "utf8"));
-      if (previous.run === run && Number.isSafeInteger(previous.sequence)) sequence = previous.sequence;
+      if (
+        previous &&
+        typeof previous === "object" &&
+        previous.run === run &&
+        Number.isSafeInteger(previous.sequence) &&
+        previous.sequence > 0 &&
+        previous.sequence < Number.MAX_SAFE_INTEGER
+      ) {
+        sequence = previous.sequence;
+      }
     } catch {}
   }
   let activity = "idle";
@@ -28,7 +37,9 @@ export default function (pi: ExtensionAPI) {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       writeFileSync(temporary, JSON.stringify(snapshot), { mode: 0o600 });
       renameSync(temporary, file);
-    } catch {}
+    } catch {
+      try { unlinkSync(temporary); } catch {}
+    }
   }
 
   function publish(ctx: ExtensionContext, model?: ExtensionContext["model"]) {

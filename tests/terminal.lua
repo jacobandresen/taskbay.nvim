@@ -4,15 +4,15 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
 local root, bin = T.temp .. "/root", T.temp .. "/bin"
 vim.fn.mkdir(root, "p")
 vim.fn.mkdir(bin, "p")
-_G.LazyVim = { root = function() return root end }
+T.root(root)
 local notes, calls, sent = {}, {}, {}
-vim.notify = function(message) notes[#notes + 1] = message end
-vim.api.nvim_chan_send = function(channel, text)
+rawset(vim, "notify", function(message) notes[#notes + 1] = message end)
+rawset(vim.api, "nvim_chan_send", function(channel, text)
   if channel == "closed" then error("Can't send data to closed stream") end
   sent[#sent + 1] = { channel = channel, text = text }
-end
+end)
 local core = { jobs = {}, live_count = 0, common = function(path) return path end }
-function core.home(root) return root end
+function core.home(dir) return dir end
 function core.current() return core.workspace end
 function core.live() return core.live_count end
 function core.task(fn) fn() end
@@ -58,9 +58,8 @@ local workspace = { id = "w", path = root }
 local term_buf = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_buf_call(term_buf, function() vim.fn.jobstart({ "cat" }, { term = true }) end)
 local shown = 0
-local term = { buf = term_buf, buf_valid = function() return true end }
+local term = { buf = term_buf, buf_valid = function() return true end, focus = function() end }
 function term:show() shown = shown + 1; return self end
-function term:focus() end
 
 -- toggle without a task: needs pi on PATH and Snacks.
 reset(nil)
@@ -72,10 +71,10 @@ vim.fn.setfperm(bin .. "/pi", "rwxr-xr-x")
 expect("Snacks is not available", agents.toggle)
 assert(not agents.available(), "Nothing to send to without pi or Snacks")
 local toggled
-_G.Snacks = { terminal = {
+rawset(_G, "Snacks", { terminal = {
   toggle = function(cmd, options) toggled = { cmd = cmd, options = options } end,
   get = function(_, options) assert(options.create == false); return term.attached and term or nil end,
-} }
+} })
 agents.toggle()
 assert(toggled.cmd[1] == "pi" and toggled.options.cwd == root
   and vim.trim(toggled.options.win.wo.winbar) == "\u{f085} Pi",
@@ -83,7 +82,7 @@ assert(toggled.cmd[1] == "pi" and toggled.options.cwd == root
 local focused
 term.attached, term.win, toggled = true, vim.api.nvim_get_current_win(), nil
 function term:win_valid() return true end
-function term:focus() focused = true end
+rawset(term, "focus", function() focused = true end)
 agents.toggle(true)
 assert(toggled and not focused, "The agent key in the standalone agent's own window hides it")
 vim.cmd("vsplit")
@@ -98,7 +97,7 @@ agents.toggle()
 assert(hidden and shown == 1 and focused and not toggled, "The agent key in another tab moves the standalone agent here")
 vim.cmd.tabclose()
 shown = 0
-function term:focus() end
+rawset(term, "focus", function() end)
 term.attached, term.win = false, nil
 vim.cmd("only")
 vim.env.PATH = path

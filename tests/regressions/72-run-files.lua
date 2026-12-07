@@ -3,7 +3,7 @@
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-72" })
 local core, tasks = require("taskbay.core"), require("taskbay.store")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = function() return repository.root end }
+T.root(repository.root)
 
 T.case("only the current run's files remain", function()
   local task = tasks.create(repository, "Runs")

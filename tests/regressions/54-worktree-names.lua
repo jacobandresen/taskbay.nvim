@@ -3,7 +3,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
 local core, tasks = require("taskbay.core"), require("taskbay.store")
 local uv = vim.uv
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = function() return repository.root end }
+T.root(repository.root)
 local worktrees = core.real(repository.root .. "-worktrees")
 
 local function prepare(title, reuse)
@@ -111,13 +111,13 @@ T.case("a rename whose session cannot be updated still saves the new path", func
   assert(T.await(function() return core.stop_wait(ws, job) end))
   assert(vim.wait(3000, function() return ws.session_file ~= nil end, 10), "The agent reports its session")
   local old, write = ws.path, core.write
-  core.write = function(path, ...)
+  rawset(core, "write", function(path, ...)
     if path == ws.session_file then error("read-only session", 0) end
     return write(path, ...)
-  end
+  end)
   retitle(ws, "Session moved")
   assert(vim.wait(5000, function() return ws.path ~= old and not ws.renaming end, 10), table.concat(T.messages, "\n"))
-  core.write = write
+  rawset(core, "write", write)
   assert(T.saved(ws).path == ws.path, "The saved path follows the moved worktree")
   assert(table.concat(T.messages, "\n"):find("agent session was not updated: read-only session", 1, true),
     table.concat(T.messages, "\n"))
@@ -167,10 +167,11 @@ T.case("edge cases: exhausted names, stuck renames and foreign sessions", functi
     "A session started elsewhere is left alone")
 
   local sleep = core.sleep
-  core.sleep = function() end
+  rawset(core, "sleep", function() end)
   ws.renaming = true
   T.fails(function() core.start(ws) end, "worktree rename did not finish")
-  ws.renaming, core.sleep = nil, sleep
+  ws.renaming = nil
+  rawset(core, "sleep", sleep)
 end)
 
 T.case("a refresh during another refresh's move counts the moved worktree", function()
@@ -178,15 +179,15 @@ T.case("a refresh during another refresh's move counts the moved worktree", func
   T.write(ws.path .. "/changed.txt", { "new" })
   tasks.update(ws, "Raced", tasks.get(ws).body)
   local run = core.run
-  core.run = function(argv, ...)
+  rawset(core, "run", function(argv, ...)
     if argv[4] == "move" then core.sleep(200) end
     return run(argv, ...)
-  end
+  end)
   core.task(function() core.refresh(ws) end)
   assert(vim.wait(3000, function() return ws.renaming end, 5), "The first refresh is moving the worktree")
   ws.files = nil
   refresh(ws)
-  core.run = run
+  rawset(core, "run", run)
   assert(ws.path == worktrees .. "/" .. ws.number .. "-raced" and ws.files == 1, vim.inspect({ ws.path, ws.files }))
 end)
 

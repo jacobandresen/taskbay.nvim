@@ -1,8 +1,8 @@
 -- #17: deleting works when the task tab is the only tab, and a refused delete leaves the agent running.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-17" })
-local core, tasks = require("taskbay.core"), require("taskbay.store")
+local core = require("taskbay.core")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = function() return repository.root end }
+T.root(repository.root)
 local function prepare(title) return (T.prepare(repository, title)) end
 
 T.case("delete from the only tab", function()

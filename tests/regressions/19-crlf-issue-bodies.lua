@@ -2,9 +2,9 @@
 -- left in would read back differently from the task file and make every sync see a local edit.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-19", settings = { remote_enabled = true } })
 local core = require("taskbay.core")
-core.run = function()
+rawset(core, "run", function()
   return { code = 0, stdout = vim.json.encode({ number = 7, title = "CRLF\r", body = "one\r\ntwo\r\r\nthree\rfour\r\n", state = "OPEN" }) }
-end
+end)
 
 T.case("the body has no carriage returns", function()
   local issue = T.await(function()

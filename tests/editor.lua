@@ -13,10 +13,11 @@ vim.t.taskbay_workspace = target.id
 local remote = { title = "Original issue", body = "Original body", url = "https://github.com/test/repo/issues/42",
   labels = { { name = "bug" }, { name = "cli" } }, state = "open", milestone = { title = "v1" },
   comments = { { author = { login = "jacob" }, body = "Original comment" } } }
+---@type string, string?
 local choice, request = "Cancel", "Clarify the acceptance criteria."
 local run = core.run
 local on_fetch
-core.run = function(argv, cwd, optional, stdin)
+rawset(core, "run", function(argv, cwd, _, stdin)
   assert(argv[1] == "gh" and cwd == temp, "Use the selected repository's working directory")
   assert(argv[4] == "42" and argv[6] == "github.com/test/repo", "Keep the explicit issue identity")
   if argv[3] == "view" then
@@ -28,9 +29,9 @@ core.run = function(argv, cwd, optional, stdin)
   edits[#edits + 1] = { argv = argv, body = stdin }
   remote.title, remote.body = argv[8], stdin
   return { code = 0, stdout = "updated" }
-end
-core.choose = function() return choice end
-core.input = function() return request end
+end)
+rawset(core, "choose", function() return choice end)
+rawset(core, "input", function() return request end)
 local function lines(buf) return vim.api.nvim_buf_get_lines(buf, 0, -1, false) end
 local function expect_message(fn, pattern)
   local count = #messages
@@ -84,18 +85,19 @@ T.case("local edits, confirmed publication, conflicts, reload and agent routing"
   on_fetch = function() vim.api.nvim_buf_set_lines(buf, 2, -1, false, { "Changed during confirmation" }) end
   expect_message(function() editor.publish(buf) end, "Draft changed during confirmation")
   assert(#edits == 1, "Concurrent local edits must not be published without review")
-  local _, baseline = editor.paths(target)
-  local function baseline_data() return vim.json.decode(table.concat(vim.fn.readfile(baseline), "\n")) end
-  local original_baseline = vim.fn.readfile(baseline)
+  local _, baseline_file = editor.paths(target)
+  assert(baseline_file)
+  local function baseline_data() return vim.json.decode(table.concat(vim.fn.readfile(baseline_file), "\n")) end
+  local original_baseline = vim.fn.readfile(baseline_file)
   on_fetch = function()
     local data = baseline_data()
     data.fields = { labels = { "late" }, assignees = {}, state = "open", relations = {} }
-    vim.fn.writefile({ vim.json.encode(data) }, baseline)
+    vim.fn.writefile({ vim.json.encode(data) }, baseline_file)
   end
   expect_message(function() editor.publish(buf) end, "Draft changed during confirmation")
   assert(#edits == 1 and baseline_data().fields.labels[1] == "late",
     "Fields saved during the confirmation are neither published stale nor overwritten")
-  vim.fn.writefile(original_baseline, baseline)
+  vim.fn.writefile(original_baseline, baseline_file)
   on_fetch = function() error("GitHub unavailable") end
   expect_message(function() editor.publish(buf) end, "GitHub unavailable")
   on_fetch = nil
@@ -111,12 +113,11 @@ T.case("local edits, confirmed publication, conflicts, reload and agent routing"
 
   core.jobs[target.id] = { channel = 123, exited = false }
   local shown, sent
-  core.show = function(workspace) shown = workspace end
-  local send = vim.api.nvim_chan_send
-  vim.api.nvim_chan_send = function(channel, text)
+  rawset(core, "show", function(workspace) shown = workspace end)
+  local restore_send = T.stub(vim.api, "nvim_chan_send", function(channel, text)
     assert(channel == 123)
     sent = text
-  end
+  end)
   vim.t.taskbay_workspace = other.id
   expect_message(function() editor.agent(buf) end, "Switch to this task's tab first")
   local own = core.workspaces[target.id]
@@ -145,9 +146,9 @@ T.case("local edits, confirmed publication, conflicts, reload and agent routing"
   assert(count == 2, "Requesting agent revisions must not edit the live issue")
   core.jobs[target.id].exited = true
   expect_message(function() editor.agent(buf) end, "Start the agent first")
-  vim.api.nvim_chan_send = send
+  restore_send()
 
-  core.run = run
+  rawset(core, "run", run)
   local output
   core.task(function()
     output = core.run({ "python3", "-c", "import sys; print(sys.stdin.read())" }, temp, false, body)

@@ -1,8 +1,8 @@
 -- #18: an empty or corrupt owner.json left by a crash can be recovered; a fresh one is respected.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-18" })
-local core, tasks = require("taskbay.core"), require("taskbay.store")
+local core = require("taskbay.core")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = function() return repository.root end }
+T.root(repository.root)
 local function prepare(title) return (T.prepare(repository, title)) end
 
 local function damaged_lock(workspace, age)

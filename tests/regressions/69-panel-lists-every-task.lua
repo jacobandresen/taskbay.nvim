@@ -2,7 +2,7 @@
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-69" })
 local tasks, ui = require("taskbay.store"), require("taskbay.ui")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = setmetatable({}, { __call = function() return repository.root end }) }
+T.root(repository.root)
 
 T.case("201 tasks show as 201", function()
   for i = 1, 201 do tasks.create(repository, "Task " .. i) end

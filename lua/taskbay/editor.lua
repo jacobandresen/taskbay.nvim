@@ -8,6 +8,14 @@ local identity, fetch, read = tasks.identity, tasks.get, core.read
 -- A file's contents, or nil when it does not exist.
 local function contents(path) return vim.uv.fs_stat(path) and read(path) end
 
+function M.read_baseline(path)
+  assert(path and vim.uv.fs_stat(path), "Draft baseline is missing; use :TaskbayReload to reload explicitly")
+  local ok, data = pcall(core.read_json, path)
+  assert(ok and type(data) == "table" and not vim.islist(data) and type(data.target) == "table",
+    "Draft baseline is corrupt; use :TaskbayReload to reload explicitly")
+  return data
+end
+
 local function paths(target)
   if target.source == "local" then return tasks.file(target) end
   local id = vim.fn.sha256(identity(target))
@@ -76,7 +84,7 @@ local function follow_rename(buf, target)
     if not vim.api.nvim_buf_is_valid(buf) then return end
     local ok, err = M.quietly(buf, function()
       core.rename_buffer(buf, path)
-      vim.cmd("silent write!") -- same content; clears the "not edited" state so plain :w keeps working
+      if not vim.bo[buf].modified then vim.cmd("silent write!") end -- clears "not edited" unless edited meanwhile
     end)
     if not ok then vim.notify("Cannot save renamed task file: " .. tostring(err), vim.log.levels.ERROR) end
   end)
@@ -135,7 +143,7 @@ function M.open(target, reload)
     local path, baseline = paths(target)
     local local_task = target.source == "local"
     local previous = contents(path)
-    local buf = vim.fn.bufnr(path)
+    local buf = core.find_buffer(path)
     local tick = buf >= 0 and vim.api.nvim_buf_get_changedtick(buf)
     if reload then
       local from = local_task and " from disk?" or (" from " .. tasks.driver(target).title .. "?")
@@ -153,7 +161,7 @@ function M.open(target, reload)
       -- The full issue snapshot (labels, assignees, milestone, comments, ...)
       -- stays in the local baseline: editing or publishing the draft never
       -- drops information from the original issue.
-      core.write(baseline, vim.json.encode({
+      core.write(assert(baseline), vim.json.encode({
         target = target, title = issue.title, body = issue.body or "", url = issue.url, issue = issue,
       }))
     end
@@ -161,11 +169,7 @@ function M.open(target, reload)
     if (reload or fetched) and buf >= 0 and vim.api.nvim_buf_is_loaded(buf) then
       vim.api.nvim_buf_call(buf, function() vim.cmd("silent edit!") end)
     end
-    local info = { target = target }
-    if not local_task then
-      assert(vim.uv.fs_stat(baseline), "Draft baseline is missing; use :TaskbayReload to reload explicitly")
-      info = core.read_json(baseline)
-    end
+    local info = local_task and { target = target } or M.read_baseline(baseline)
     assert(identity(info.target) == identity(target), "Task identity does not match")
     info.target = target
     buf = vim.fn.bufadd(path)
@@ -260,8 +264,9 @@ function M.publish(buf)
       -- Fields edited after this buffer was opened live in the baseline; pick
       -- them (and the current snapshot reference) up before diffing.
       local path, baseline = paths(info.target)
+      assert(baseline, "Remote draft baseline path is missing")
       if vim.uv.fs_stat(baseline) then
-        local fresh = core.read_json(baseline)
+        local fresh = M.read_baseline(baseline)
         info.issue, info.fields = fresh.issue or info.issue, fresh.fields
       end
       M.save(buf)
@@ -286,7 +291,7 @@ function M.publish(buf)
       local function record()
         info.title, info.body = title, body
         -- Fields saved while the update ran are newer than the ones sent: they stay for the next publish.
-        if contents(baseline) ~= fields_saved then info.fields = core.read_json(baseline).fields end
+        if contents(baseline) ~= fields_saved then info.fields = M.read_baseline(baseline).fields end
         core.write(baseline, vim.json.encode(info))
         if vim.api.nvim_buf_is_valid(buf) then vim.b[buf].taskbay_task = info end
       end
@@ -372,7 +377,7 @@ function M.compose(repo, on_created)
         local target = tasks.create(repo, task.title, task.body)
         vim.api.nvim_del_autocmd(write)
         vim.bo[buf].buftype = ""
-        vim.api.nvim_buf_set_name(buf, tasks.file(target))
+        core.rename_buffer(buf, tasks.file(target))
         vim.api.nvim_buf_call(buf, function() vim.cmd("silent edit!") end)
         M.open(target)
         core.notify("Created " .. tasks.label(target), vim.log.levels.INFO)

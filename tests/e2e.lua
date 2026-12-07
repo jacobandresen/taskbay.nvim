@@ -163,7 +163,6 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
 
   step("Enter and dashboard digits jump to a running task's pi")
   keys("<Esc><Space>aw")
-  wait_for("Workspace panel lists task 3", "return e2e.dashboard_row(3) ~= nil")
   wait_for("The panel lists task 3", "return e2e.dashboard_row(3) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(3), 0 })")
   wait_for("The footer follows the selected running task", [[
@@ -191,7 +190,6 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
 
   step("a fourth task is prepared but must wait for a slot")
   keys("<C-\\><C-n><Esc><Space>aw")
-  wait_for("Workspace panel must list task 4", "return e2e.dashboard_row(4) ~= nil")
   wait_for("The panel lists task 4", "return e2e.dashboard_row(4) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(4), 0 })")
   keys("p")
@@ -299,7 +297,6 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   vim.fn.writefile({ "work from the first conversation" }, worktree(1) .. "/kept-work.txt")
   local old_job = lua("return e2e.job(1).channel")
   keys("<Space>aw")
-  wait_for("Panel", "return e2e.dashboard_row(1) ~= nil")
   wait_for("The panel lists task 1", "return e2e.dashboard_row(1) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(1), 0 })")
   keys("R")
@@ -334,7 +331,6 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
 
   step("stop task 2 from the dashboard, then start the queued task 4")
   keys("<Esc><Space>aw")
-  wait_for("Dashboard", "return e2e.dashboard_row(2) ~= nil")
   wait_for("The panel lists task 2", "return e2e.dashboard_row(2) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(2), 0 })")
   keys("x")
@@ -365,7 +361,6 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     local row = e2e.dashboard_row(4)
     return row ~= nil and e2e.float_lines("Tasks")[row]:find("no changes", 1, true) ~= nil
   ]])
-  wait_for("The panel lists task 4", "return e2e.dashboard_row(4) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(4), 0 })")
   keys("c")
   wait_for("c asks task 4's own agent to continue and submits it", [[
@@ -460,7 +455,6 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   wait_for("v opens task 1's file from the panel",
     "return vim.b.taskbay_task ~= nil and vim.b.taskbay_task.target.number == 1")
   keys("<Esc><Space>aw")
-  wait_for("Panel", "return e2e.dashboard_row(1) ~= nil")
   wait_for("The panel lists task 1", "return e2e.dashboard_row(1) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(1), 0 })")
   keys("<CR>")
@@ -475,7 +469,6 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   lua("require('taskbay.core').stop(e2e.by_number(1))")
   wait_for("Task 1 stops", "return e2e.job(1).exited")
   keys("<C-\\><C-n><Esc><Space>aw")
-  wait_for("Dashboard", "return e2e.dashboard_row(3) ~= nil")
   wait_for("The panel lists task 3", "return e2e.dashboard_row(3) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(3), 0 })")
   keys("p")
@@ -490,7 +483,6 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
   lua("require('taskbay.core').stop(e2e.by_number(3))")
   wait_for("Task 3 stops", "return e2e.job(3).exited")
   keys("<Esc><Space>aw")
-  wait_for("Dashboard", "return e2e.dashboard_row(3) ~= nil")
   wait_for("The panel lists task 3", "return e2e.dashboard_row(3) ~= nil")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(3), 0 })")
 

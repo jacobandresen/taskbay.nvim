@@ -4,6 +4,25 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-07
+
+Hardening pass across buffer management, drafts, GitHub PR lookup, standby replay, terminal guards, and zero-warning editor diagnostics.
+
+### Added
+
+- TypeScript project configuration (`tsconfig.json` and ambient declarations in `agents/pi/env.d.ts`) and LuaCATS annotations so Lua, TypeScript, and Python language servers report zero warnings across the codebase.
+
+### Fixed
+
+- Launching a task when under `max_agents` no longer swallows startup errors: non-limit failures from `core.start` are now reported instead of dropped by Lua's `and` truncation.
+- Looking up task, draft, and Fields buffers matches literal paths instead of `bufnr()`'s file-pattern globbing (so repository paths containing `[...]` or wildcards never collide with sibling buffers).
+- Renaming or composing a task file removes any unloaded buffer holding the destination path (avoiding `E95: Buffer with this name already exists`), deleting a task or workspace wipes unloaded task and worktree buffers too, and `follow_rename` keeps unsaved edits typed before its scheduled write fires.
+- Replaying user commands when waking from standby calls the command handler directly instead of `vim.cmd(...)`, so `|` in `:TaskbayNew` titles stays literal instead of running as an Ex command.
+- `core.settings()` validates `vim.g.taskbay`, `keys`, and `state_dir`; `pi` option checks reject whitespace-only `cmd` and flag-like `provider`/`model` values; and `pi.session_matches`, `core.home`, `core.sync_prs`, and `move_session` tolerate broken symlinks while rewriting only the session JSONL header line in binary mode.
+- Corrupt or non-object JSON in task metadata sidecars and remote draft baselines is rejected with a clear recovery message (`:TaskbayReload` replaces a damaged baseline), and Fields deduplicates comma-separated values and accepts uppercase `state` values.
+- The GitHub driver validates `gh` JSON output, repository URLs, and issue/PR numbers, and `find_pr` queries `--state open` so historical closed or merged PRs on a branch never shadow an active open PR.
+- Startup skips spawning the main agent in `git*` filetypes (such as `gitcommit` outside `/.git/`), `send` rejects directory and broken-symlink buffers cleanly, and the `pi` extension clamps persisted status sequence numbers to positive safe integers and unlinks temporary snapshot files on write errors.
+
 ## [0.3.0] - 2026-12-07
 
 Harden the pi agent integration, stop a task from its tab (closing the tab), and focus the main agent at startup.

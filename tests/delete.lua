@@ -3,7 +3,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
 local core = require("taskbay.core")
 local tasks = require("taskbay.store")
 local root = T.create_repository("repo", { README = { "test" } }).root
-_G.LazyVim = { root = function() return root end }
+T.root(root)
 local repo = T.await(function() return core.repository(root) end)
 
 local function gone(path) return not vim.uv.fs_stat(path) end

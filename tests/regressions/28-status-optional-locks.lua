@@ -2,7 +2,7 @@
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-28" })
 local core, tasks = require("taskbay.core"), require("taskbay.store")
 local repository = T.create_repository("repo", { ["tracked.txt"] = { "initial" } })
-_G.LazyVim = { root = setmetatable({ detectors = {}, cache = {} }, { __call = function() return repository.root end }) }
+T.root(repository.root)
 
 T.case("core.refresh does not lock the index during concurrent git writes", function()
   local task = tasks.create(repository, "Status lock race")

@@ -5,14 +5,12 @@ local tasks = require("taskbay.store")
 local editor = require("taskbay.editor")
 local temp = T.temp
 local messages = T.messages
-_G.LazyVim = { root = setmetatable({ detectors = {}, cache = {} }, {
-  __call = function() return temp .. "/repo" end,
-}) }
+T.root(temp .. "/repo")
 local run = core.run
-core.run = function(argv, ...)
+rawset(core, "run", function(argv, ...)
   assert(argv[1] ~= "gh", "Local tasks must never invoke gh")
   return run(argv, ...)
-end
+end)
 local await, expect_error = T.await, T.fails
 
 T.create_repository("repo", { ["code.txt"] = { "Original" } })
@@ -173,13 +171,13 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   assert(vim.b[buf].taskbay_task.target.title == "Search checkpoint",
     "Local task save updates the buffer target title for Fields")
   local sent, send = nil, vim.api.nvim_chan_send
-  vim.api.nvim_chan_send = function(channel, text)
+  rawset(vim.api, "nvim_chan_send", function(channel, text)
     assert(channel == job.channel)
     sent = text
-  end
-  core.input = function() return "Break the remaining work into smaller steps." end
+  end)
+  rawset(core, "input", function() return "Break the remaining work into smaller steps." end)
   editor.agent(buf)
-  vim.api.nvim_chan_send = send
+  rawset(vim.api, "nvim_chan_send", send)
   assert(sent and sent:find("Edit only the local task file", 1, true) and sent:find(tasks.file(a), 1, true))
   tasks.update(a, "External checkpoint", body)
   await(function() core.refresh(workspace) end)
@@ -219,18 +217,19 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   ui.setup() -- a second setup replaces the key-mapping poll instead of adding one
   do
     local maparg, notify, reports = vim.fn.maparg, vim.notify, 0
-    vim.notify = function(message, ...)
+    rawset(vim, "notify", function(message, ...)
       if tostring(message):find("poll probe", 1, true) then reports = reports + 1 else notify(message, ...) end
-    end
-    vim.fn.maparg = function() error("poll probe", 0) end
+    end)
+    rawset(vim.fn, "maparg", function() error("poll probe", 0) end)
     vim.wait(2700) -- the poll runs every two seconds: at least two failing polls
-    vim.fn.maparg, vim.notify = maparg, notify
+    rawset(vim.fn, "maparg", maparg)
+    rawset(vim, "notify", notify)
     assert(reports == 1, "A failing key-mapping poll reports once, got " .. reports)
   end
   -- GitHub keys exist (and appear in which-key) only while the integration is on.
   local function dash_buf()
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-      if vim.api.nvim_buf_get_name(b):find("^taskbay://panel/", 1, false) then return b end
+    for _, candidate in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_get_name(candidate):find("^taskbay://panel/", 1, false) then return candidate end
     end
   end
   local function dash_desc(key)
@@ -325,7 +324,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   assert(#tasks.list(repo) == 3 and core.jobs[workspace.id].exited,
     "Creating a task opens its Markdown without starting an agent")
   local input = core.input
-  core.input = function() error("New tasks must open directly, without asking for a predefined title") end
+  rawset(core, "input", function() error("New tasks must open directly, without asking for a predefined title") end)
   vim.cmd("TaskbayNew")
   assert(vim.wait(5000, function() return vim.bo.buftype == "acwrite" end, 10))
   local draft = vim.api.nvim_get_current_buf()
@@ -357,6 +356,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
     for index, line in ipairs(vim.api.nvim_buf_get_lines(buffer, 0, -1, false)) do
       if line:find("#4 My own task", 1, true) then row = index; return true end
     end
+    return false
   end, 10), "The written task must be selectable in the workspace panel: " .. table.concat(messages, "\n"))
   vim.api.nvim_win_set_cursor(vim.fn.win_findbuf(dash_buf())[1], { row, 0 })
   vim.fn.feedkeys("p", "xt")
@@ -382,7 +382,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   assert(vim.tbl_contains(running.argv, "Implement the attached task."))
   core.stop(active)
   assert(vim.wait(4000, function() return running.exited end, 10))
-  core.input = input
+  rawset(core, "input", input)
   -- Visual selection transfer: the exact charwise range reaches the agent's input.
   await(function() core.start(active) end)
   running = core.jobs[active.id]
@@ -423,6 +423,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
       end
       vim.api.nvim_set_current_win(vim.fn.win_findbuf(buffer)[1])
       vim.fn.feedkeys("]", "xt") -- the row may be on another page
+      return false
     end, 50), "Panel row missing: " .. text)
     vim.api.nvim_set_current_win(vim.fn.win_findbuf(dash_buf())[1])
     vim.api.nvim_win_set_cursor(0, { index, 0 })
@@ -430,7 +431,7 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   end
   local choose = core.choose
   -- Re-opening an open panel focuses it; v / f / e act on the selected row.
-  local draft = tasks.create(repo, "Draft row")
+  local draft_row = tasks.create(repo, "Draft row")
   for i = 1, 5 do tasks.create(repo, "Filler " .. i) end
   panel_select("Draft row")
   vim.fn.feedkeys("[", "xt")
@@ -449,37 +450,39 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
     "The panel grows with its rows")
   local fields, seen = require("taskbay.fields"), nil
   local fields_open, export = fields.open, require("taskbay.remote").export_task
-  fields.open = function(target) seen = target end
+  rawset(fields, "open", function(target) seen = target end)
   panel_select("Draft row")
   vim.fn.feedkeys("f", "xt")
-  assert(seen and seen.number == draft.number, "f opens a new row's fields")
+  assert(seen and seen.number == draft_row.number, "f opens a new row's fields")
   panel_select("Draft row")
   vim.fn.feedkeys("v", "xt")
-  assert(vim.wait(3000, function() return (vim.b.taskbay_task or {}).target and vim.b.taskbay_task.target.number == draft.number end, 10),
-    "v opens a new row's task text")
+  assert(vim.wait(3000, function()
+    return (vim.b.taskbay_task or {}).target ~= nil and vim.b.taskbay_task.target.number == draft_row.number
+  end, 10), "v opens a new row's task text")
   ui.toggle_remote()
-  require("taskbay.remote").export_task = function(target) seen = target end
+  rawset(require("taskbay.remote"), "export_task", function(target) seen = target end)
   seen = nil
   panel_select("Draft row")
   vim.fn.feedkeys("e", "xt")
-  assert(vim.wait(3000, function() return seen and seen.number == draft.number end, 10), "e exports a new row")
+  assert(vim.wait(3000, function() return seen ~= nil and seen.number == draft_row.number end, 10), "e exports a new row")
   seen = nil
   panel_select("#4 My own task")
   vim.fn.feedkeys("e", "xt")
-  assert(vim.wait(3000, function() return seen and seen.id == active.id end, 10), "e exports a workspace row")
+  assert(vim.wait(3000, function() return seen ~= nil and seen.id == active.id end, 10), "e exports a workspace row")
   ui.toggle_remote()
-  fields.open, require("taskbay.remote").export_task = fields_open, export
+  rawset(fields, "open", fields_open)
+  rawset(require("taskbay.remote"), "export_task", export)
   for _, item in ipairs(tasks.list(repo)) do
     if item.title == "Draft row" or item.title == "Revealed" or item.title:find("^Filler") then tasks.delete(item) end
   end
   -- :TaskbayReload reloads the draft's issue.
-  local editor = require("taskbay.editor")
   local editor_open, reloaded = editor.open, nil
-  editor.open = function(target, reload) reloaded = { target = target, reload = reload } end
+  rawset(editor, "open", function(target, reload) reloaded = { target = target, reload = reload } end)
   vim.b.taskbay_task = { target = { number = 5 } }
   vim.cmd("TaskbayReload")
-  editor.open, vim.b.taskbay_task = editor_open, nil
-  assert(reloaded.reload and reloaded.target.number == 5, ":TaskbayReload reloads the draft's issue")
+  rawset(editor, "open", editor_open)
+  vim.b.taskbay_task = nil
+  assert(reloaded and reloaded.reload and reloaded.target.number == 5, ":TaskbayReload reloads the draft's issue")
   -- A new row already shows its checklist progress.
   local checklist = tasks.create(repo, "Checklist row", "- [x] a\n- [ ] b")
   assert(panel_select("Checklist row"):find("Checklist row  1/2", 1, true), "New rows show checklist progress")
@@ -488,21 +491,21 @@ T.case("offline providers, safe files, editing, new-task launch and session resu
   local long = tasks.file(tasks.create(repo, "Long " .. ("x"):rep(200)))
   local own_file = tasks.file(own)
   assert(panel_select("Long xxx"):find("x…", 1, true), "Long titles are clipped with an ellipsis")
-  core.choose = function() return "Cancel" end
+  rawset(core, "choose", function() return "Cancel" end)
   vim.fn.feedkeys("X", "xt")
   assert(vim.wait(2000, function() return #vim.fn.win_findbuf(dash_buf() or -1) == 0 end, 10))
   assert(vim.uv.fs_stat(long), "Cancel keeps the task")
   panel_select("Long xxx")
-  core.choose = function() return "Delete local task file" end
+  rawset(core, "choose", function() return "Delete local task file" end)
   vim.fn.feedkeys("X", "xt")
   assert(vim.wait(3000, function() return not vim.uv.fs_stat(long) end, 10), "X deletes a new task's file")
   panel_select("#4 My own task")
-  core.choose = function() return "Delete task, worktree and session" end
+  rawset(core, "choose", function() return "Delete task, worktree and session" end)
   vim.fn.feedkeys("X", "xt")
   assert(vim.wait(8000, function()
     return not core.workspaces[active.id] and not vim.uv.fs_stat(active.path) and not vim.uv.fs_stat(own_file)
   end, 10), "X deletes a workspace with its worktree and task file: " .. table.concat(messages, "\n"))
-  core.choose = choose
+  rawset(core, "choose", choose)
   local fresh = temp .. "/fresh"
   vim.fn.mkdir(fresh, "p")
   await(function() core.git(fresh, "init", "-b", "main") end)

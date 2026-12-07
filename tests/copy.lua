@@ -4,15 +4,15 @@ local core = require("taskbay.core")
 local tasks = require("taskbay.store")
 local ui = require("taskbay.ui")
 local temp = T.temp
-_G.LazyVim = { root = setmetatable({}, { __call = function() return temp .. "/repo" end }) }
+T.root(temp .. "/repo")
 local messages, gh_calls, creations = T.messages, {}, {}
 local choice, last_prompt = "Cancel", nil
 local on_confirm, fail_create, create_url
-core.choose = function(_, prompt)
+rawset(core, "choose", function(_, prompt)
   last_prompt = prompt
   if on_confirm then on_confirm() end
   return choice
-end
+end)
 local remote = { number = 42, title = 'Remote "task"', body = "## Description\n\n- [ ] First step\n- [x] Existing progress",
   url = "https://github.com/test/repo/issues/42", labels = { { name = "bug" }, { name = "cli" } },
   assignees = { { login = "jacob" } },
@@ -29,7 +29,7 @@ local gh_issues = {
 }
 local list_override
 local original_run = core.run
-core.run = function(argv, cwd, optional, stdin)
+rawset(core, "run", function(argv, cwd, optional, stdin)
   if argv[1] ~= "gh" then return original_run(argv, cwd, optional, stdin) end
   assert(core.settings().remote_enabled, "Disabled integration must not invoke gh")
   gh_calls[#gh_calls + 1] = argv
@@ -63,7 +63,7 @@ core.run = function(argv, cwd, optional, stdin)
     }
   end
   return { code = 0, stdout = create_url or ("https://github.com/test/repo/issues/" .. number .. "\n") }
-end
+end)
 local await = T.await
 local function action(fn)
   local thread = fn()
@@ -100,7 +100,6 @@ T.case("disabled integration, confirmed import/export, preserved Markdown and or
   assert(next(core.workspaces) == nil and next(core.jobs) == nil, "Import must not move or start workspaces")
   assert(#creations == 0, "Import must not create or modify GitHub issues")
   local buf = vim.api.nvim_get_current_buf()
-  local path = tasks.file(imported)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# Local revision", "", "Updated acceptance criteria." })
   enabled(false)
   local calls = #gh_calls
@@ -188,10 +187,10 @@ T.case("disabled integration, confirmed import/export, preserved Markdown and or
   assert(last_prompt == nil and #tasks.list(repo) == 3
     and messages[#messages]:find("All 2 selected issues are already imported", 1, true), tostring(messages[#messages]))
   vim.t.taskbay_workspace, core.workspaces["active-github"] = nil, nil
-  local picker, opened = require("taskbay.remote").import_picker, false
-  require("taskbay.remote").import_picker = function() opened = true end
+  local opened = false
+  local restore_picker = T.stub(require("taskbay.remote"), "import_picker", function() opened = true end)
   require("taskbay.remote").import_task()
-  require("taskbay.remote").import_picker = picker
+  restore_picker()
   assert(opened, "Import without a number or active issue opens the picker")
 
   -- Exporting a brand-new local task links its origin so later sync does not duplicate it.
@@ -207,7 +206,9 @@ T.case("disabled integration, confirmed import/export, preserved Markdown and or
   assert(messages[#messages]:find("disabled", 1, true))
   choice = "Cancel"
   vim.cmd("TaskbaySync!")
-  assert(vim.wait(5000, function() return core.settings().remote_enabled and last_prompt:find("Sync ", 1, true) end, 10))
+  assert(vim.wait(5000, function()
+    return core.settings().remote_enabled and type(last_prompt) == "string" and last_prompt:find("Sync ", 1, true) ~= nil
+  end, 10))
   assert(#tasks.list(repo) == 4, "Cancelling sync makes no changes")
   -- Empty remote list reports cleanly; invalid state fails loudly.
   list_override = {}

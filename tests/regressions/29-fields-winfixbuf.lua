@@ -3,7 +3,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
 local core, tasks = require("taskbay.core"), require("taskbay.store")
 local ui, fields = require("taskbay.ui"), require("taskbay.fields")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = setmetatable({ detectors = {}, cache = {} }, { __call = function() return repository.root end }) }
+T.root(repository.root)
 
 T.case("Fields opens beside the agent window", function()
   local task = tasks.create(repository, "Pinned Fields")

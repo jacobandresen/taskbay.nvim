@@ -1,9 +1,9 @@
 -- #70: start, restart, finish and delete run one at a time per task, a takeover by another editor
 -- shows as external, and a delete's own agent exit reports no refresh error.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-70" })
-local core, tasks = require("taskbay.core"), require("taskbay.store")
+local core = require("taskbay.core")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = function() return repository.root end }
+T.root(repository.root)
 local function prepare(title) return (T.prepare(repository, title)) end
 local function said(text) return T.notified(text) end
 
