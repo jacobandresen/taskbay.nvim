@@ -36,6 +36,7 @@ GitHub issues you also need [gh](https://cli.github.com) (optional).
 | `Enter`            | Launch from `HEAD` in a separate worktree and tab |
 | `d` · `c` · `R`    | Inspect diff · continue · restart with current task |
 | `m`                | Commit and merge into your checkout (confirmed) |
+| `Space a x`        | Stop the current tab's task agent and close its tab; `p` in the panel resumes it |
 | `Space a p` / `F6` | Start, show or hide the tab's agent (`Space a p` focuses it); outside task tabs it runs in the main checkout |
 
 Up to `max_agents` agents (3) run at once. Extra tasks are prepared; press `p`

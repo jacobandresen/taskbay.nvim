@@ -62,7 +62,7 @@ T.case("taskbay's tabs are marked; any other tab is dim and named by its file", 
   vim.cmd("tabclose 2")
 end)
 
-T.case("at startup in a Git repository the main tab shows its agent, focus staying put", function()
+T.case("at startup in a Git repository the main tab shows its agent, focused", function()
   vim.env.NVIM = nil -- run.lua and coverage.lua start the tests from Neovim
   vim.api.nvim_set_current_tabpage(core.main_tab())
   vim.cmd.only()
@@ -82,10 +82,12 @@ T.case("at startup in a Git repository the main tab shows its agent, focus stayi
   _G.Snacks = nil -- not loaded yet: waited for
   terminal.startup()
   _G.Snacks = snacks
-  local code = vim.api.nvim_get_current_win()
   assert(vim.wait(2000, function() return #vim.api.nvim_tabpage_list_wins(0) == 2 end, 10), "The agent must show")
-  assert(vim.api.nvim_get_current_win() == code and vim.fn.mode() == "n", "Focus stays in the code window")
   local agent = vim.fn.winbufnr(vim.fn.winnr("l"))
+  -- Terminal mode itself needs Neovim's main loop: regression 86 checks it in an embedded editor.
+  assert(vim.wait(2000, function() return vim.api.nvim_get_current_buf() == agent end, 10),
+    "Startup focuses the agent (buffer " .. vim.api.nvim_get_current_buf() .. ")")
+  vim.cmd.stopinsert()
   assert(core.real(vim.b[agent].snacks_terminal.cwd) == root, "The agent works in the main checkout")
   terminal.startup() -- already running: nothing more
   assert(#vim.api.nvim_tabpage_list_wins(0) == 2, "A running agent is not shown twice")

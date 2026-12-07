@@ -17,26 +17,42 @@ export default function (pi: ExtensionAPI) {
   let outcome = "unknown";
   let waiting = 0;
 
-  function publish(ctx: ExtensionContext, model = ctx.model) {
+  // Best effort: a full disk, a removed state directory or a context without a session must not
+  // break the agent (Neovim reports missing lifecycle status itself).
+  function write(fields: () => Record<string, unknown>) {
     if (!file || !run) return;
-    const snapshot = {
-      version: 1, run, sequence: ++sequence, activity: waiting ? "waiting" : activity,
-      outcome, cwd: ctx.cwd, session: ctx.sessionManager.getSessionId(),
-      session_file: ctx.sessionManager.getSessionFile(),
-      model: model ? `${model.provider}/${model.id}` : undefined, // omitted while pi has no model yet
-    };
     const temporary = `${file}.${process.pid}.tmp`;
-    // Best effort: a full disk or removed state directory must not break the agent (Neovim reports
-    // missing lifecycle status itself).
     try {
+      const snapshot = { version: 1, run, sequence: sequence + 1, outcome, ...fields() };
+      sequence++;
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       writeFileSync(temporary, JSON.stringify(snapshot), { mode: 0o600 });
       renameSync(temporary, file);
     } catch {}
   }
 
+  function publish(ctx: ExtensionContext, model?: ExtensionContext["model"]) {
+    write(() => {
+      const current = model ?? ctx.model;
+      return {
+        activity: waiting ? "waiting" : activity, cwd: ctx.cwd, session: ctx.sessionManager.getSessionId(),
+        session_file: ctx.sessionManager.getSessionFile(),
+        model: current ? `${current.provider}/${current.id}` : undefined, // omitted while pi has no model yet
+      };
+    });
+  }
+
+  // Before any session: pi may ask whether to trust the folder (each task worktree is a new one).
+  // Reporting "starting" tells Neovim the extension works; the decision stays pi's and the user's.
+  pi.on("project_trust", (event) => {
+    write(() => ({ activity: "starting", cwd: event.cwd }));
+    return { trusted: "undecided" as const };
+  });
+
   pi.on("session_start", (_event, ctx) => {
+    // Also after /new, /resume or /fork: the previous session's outcome is not this one's.
     activity = "idle";
+    outcome = "unknown";
     waiting = 0;
     publish(ctx);
   });

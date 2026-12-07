@@ -73,6 +73,8 @@ Global keys (see "keys" in |taskbay-options|; hints follow your mappings):
                   tab: the main tab's agent, in the main checkout); Space a p
                   focuses a visible agent from another window
   Space a v       the current task's text
+  Space a x       stop the current tab's task agent and close its tab
+                  (worktree and session are kept; p in the panel resumes it)
   Space a s       send the file or selection to the agent (while one runs)
   Space a q       stop all agents and quit, after confirmation
   Space a G       turn the issue tracker integration on or off
@@ -80,7 +82,8 @@ Global keys (see "keys" in |taskbay-options|; hints follow your mappings):
 In the panel (? lists the keys):
 
   Enter, 1-9      go to the task (a new one starts)
-  p / x           start or resume the agent / stop it (work is kept)
+  p / x           start or resume the agent / stop it and close its tab
+                  (worktree and conversation are kept)
   c               ask an idle agent to continue
   R               restart in a new conversation
   m               finish: commit, merge into your checkout, mark finished
@@ -97,7 +100,8 @@ one window, at most one per tab; files opened over it open beside it.
 
 The main tab is the first tab that is no task's. It and its agent work in
 the main checkout (or in a worktree of your own opened there); at startup it
-shows the agent beside your file (see "startup_agent"). Closed, it opens
+shows the agent beside your file, the cursor in the agent's input (see
+"startup_agent"). Closed, it opens
 again first. The tabline marks Taskbay's tabs (the main tab names its
 checkout and branch); other tabs are dim and named by their file. Snacks file
 explorers stay scoped to their own tab's checkout across tab switches and
@@ -145,6 +149,10 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
 :TaskbayRemote                                                *:TaskbayRemote*
     Turn the issue tracker integration on or off.
 
+:TaskbayStop                                                    *:TaskbayStop*
+    Stop the current task's agent and close its tab; its worktree and
+    session are kept.
+
 :TaskbayQuit                                                    *:TaskbayQuit*
     Stop all agents and quit, after confirmation.
 
@@ -160,11 +168,21 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     startup_agent = true,    -- show the main tab's agent at startup
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
     keys = {},               -- any subset of: panel, new, agent, toggle,
-                             -- task, send, review, quit, remote, revise,
-                             -- publish
+                             -- task, send, review, quit, stop, remote,
+                             -- revise, publish
     pi = { cmd = "pi", args = {}, provider = nil, model = nil },
   })
 <
+"pi.args" are extra pi arguments (a list of strings). Taskbay sets each run's
+session, name and prompt, so arguments that do that (--session, --session-id,
+--no-session, --continue, --resume, --fork, --name, --mode, --print, --) are
+rejected with an error.
+
+pi asks whether to trust a folder with project-local pi resources (.pi/,
+.agents/skills), and each task worktree is a new folder. The task shows
+"starting" until you answer in its terminal; "Trust parent folder" trusts
+every worktree of the repository at once.
+
 Options are stored in |g:taskbay|; later changes take effect at once, except
 "keys", which setup() maps.
 

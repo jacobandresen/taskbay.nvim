@@ -24,6 +24,10 @@ export default async function (pi: ExtensionAPI) {
       return callback(value, ctx);
     };
     const snapshot = () => JSON.parse(readFileSync(process.env.NVIM_PI_STATUS!, "utf8"));
+    const trust = await invoke("project_trust", { type: "project_trust", cwd: ctx.cwd });
+    assert.equal(trust.trusted, "undecided", "Trust stays the user's decision");
+    assert.equal(snapshot().activity, "starting");
+    assert.equal(snapshot().session, undefined);
     await invoke("session_start", event);
     assert(ctx.model, "The configured default model must be available");
     await invoke("agent_start");

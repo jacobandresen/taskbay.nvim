@@ -19,8 +19,32 @@ local function core() return require("taskbay.core") end
 
 M.dir = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":h:h:h:h") .. "/agents/pi"
 
+-- Taskbay chooses the session, mode and messages of each run: these arguments in settings.pi.args
+-- would open another session, keep none (nothing to resume), leave the terminal UI, or turn the
+-- extension and prompt arguments that follow into messages.
+local RESERVED = {
+  ["--session"] = true, ["--session-id"] = true, ["--no-session"] = true, ["--continue"] = true, ["-c"] = true,
+  ["--resume"] = true, ["-r"] = true, ["--fork"] = true, ["--mode"] = true, ["--print"] = true, ["-p"] = true,
+  ["--export"] = true, ["--help"] = true, ["-h"] = true, ["--version"] = true, ["-v"] = true,
+  ["--list-models"] = true, ["--name"] = true, ["-n"] = true, ["--"] = true,
+}
+
 -- settings.pi: cmd (default "pi"), args (extra arguments, e.g. a theme or --thinking), provider, model.
-local function options() return vim.tbl_extend("force", { cmd = "pi", args = {} }, core().settings().pi or {}) end
+local function options()
+  local opts = vim.tbl_extend("force", { cmd = "pi", args = {} }, core().settings().pi or {})
+  assert(type(opts.cmd) == "string" and opts.cmd ~= "", "taskbay pi.cmd must be a command name or path")
+  assert(vim.islist(opts.args) and vim.iter(opts.args):all(function(a) return type(a) == "string" end),
+    "taskbay pi.args must be a list of strings, e.g. { \"--thinking\", \"high\" }")
+  for _, arg in ipairs(opts.args) do
+    local flag = arg:match("^([^=]+)=") or arg
+    assert(not RESERVED[flag], "taskbay pi.args must not contain " .. flag .. ": Taskbay sets each run's session and prompt")
+  end
+  for _, key in ipairs({ "provider", "model" }) do
+    assert(opts[key] == nil or (type(opts[key]) == "string" and opts[key] ~= ""), "taskbay pi." .. key .. " must be a string")
+  end
+  assert(not opts.provider or opts.model, "taskbay pi.provider needs pi.model (pi only uses --provider with --model)")
+  return opts
+end
 
 function M.check() assert(vim.fn.executable(options().cmd) == 1, "pi is not installed") end
 

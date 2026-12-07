@@ -663,13 +663,17 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   end
   fails(function() core.start(a) end, "during ownership recovery")
   core.lock, core.live = lock, live
-  -- A watcher that cannot start fails the launch and releases the lock.
   local new_fs_event = vim.uv.new_fs_event
   vim.uv.new_fs_event = function()
     return { start = function() return nil, "boom" end, stop = function() end, close = function() end,
       is_closing = function() return false end }
   end
-  fails(function() core.start(a) end, "Cannot watch the agent lifecycle: boom")
+  -- A watcher that cannot start (inotify limits) falls back to polling the status file.
+  await(function() core.start(a) end)
+  local polled = core.jobs[a.id]
+  assert(vim.wait(5000, function() return polled.sequence ~= nil end, 10), "Polling must still deliver the status")
+  core.stop(a)
+  assert(vim.wait(5000, function() return polled.exited end, 10))
   -- Watcher errors, unreadable status files and a silent pi are reported.
   local on_event, on_timeout
   vim.uv.new_fs_event = function()

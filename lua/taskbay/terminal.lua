@@ -3,7 +3,12 @@
 local M = {}
 local core = require("taskbay.core")
 
-local function command() return core.agent().terminal() end
+-- The standalone agent's argv, or nil and why (an invalid agent setting); background checks stay quiet.
+local function command()
+  local ok, argv = pcall(function() return core.agent().terminal() end)
+  if ok then return argv end
+  return nil, tostring(argv)
+end
 
 -- Whether buf is a terminal whose process still runs (Snacks keeps an errored agent's buffer).
 local function running_in(buf)
@@ -49,7 +54,9 @@ end
 
 local function running()
   if not Snacks then return end
-  local term = Snacks.terminal.get(command(), vim.tbl_extend("force", opts(), { create = false }))
+  local argv = command()
+  if not argv then return end
+  local term = Snacks.terminal.get(argv, vim.tbl_extend("force", opts(), { create = false }))
   if term and term:buf_valid() and running_in(term.buf) then return term end
 end
 
@@ -72,7 +79,8 @@ function M.toggle(resume)
     end
     return core.task(function() core.start(workspace) end)
   end
-  local argv = command()
+  local argv, problem = command()
+  if not argv then return core.notify(problem, vim.log.levels.WARN) end
   if vim.fn.executable(argv[1]) ~= 1 then return core.notify(argv[1] .. " is not installed", vim.log.levels.WARN) end
   if not Snacks then
     return core.notify("Snacks is not available yet; try again shortly", vim.log.levels.WARN)
@@ -93,13 +101,13 @@ function M.toggle(resume)
   Snacks.terminal.toggle(argv, opts())
 end
 
--- At startup in a Git repository the main tab shows its agent, the cursor staying where it was.
+-- At startup in a Git repository the main tab shows its agent, the cursor in its input line.
 -- Snacks may load after Taskbay: waited for, briefly.
 function M.startup(tries)
   tries = tries or 20
   -- Not in a Neovim opened from a terminal inside Neovim, nor for a file Git hands over (a commit message).
   if not core.settings().startup_agent or core.current() or vim.env.NVIM
-    or vim.api.nvim_buf_get_name(0):find("/%.git/") or vim.fn.executable(command()[1]) ~= 1 then
+    or vim.api.nvim_buf_get_name(0):find("/%.git/") or not command() or vim.fn.executable(command()[1]) ~= 1 then
     return
   end
   if not Snacks then
@@ -107,12 +115,41 @@ function M.startup(tries)
     return
   end
   if running() or not core.common(core.root()) then return end
-  local win = vim.api.nvim_get_current_win()
   M.toggle()
-  if vim.api.nvim_win_is_valid(win) and win ~= vim.api.nvim_get_current_win() then
-    vim.api.nvim_set_current_win(win)
-    vim.cmd.stopinsert()
-  end
+  -- Ready to type: focus the agent's window (a plugin may have moved focus) in Terminal mode.
+  -- Scheduled: startup runs from SafeState, after which a :startinsert would wait for the next key.
+  vim.schedule(function()
+    local term = running()
+    if term and term:win_valid() and vim.api.nvim_win_get_tabpage(term.win) == vim.api.nvim_get_current_tabpage() then
+      vim.api.nvim_set_current_win(term.win)
+      -- In Terminal-Normal mode a :startinsert from here does not take; an "i" does, as if typed.
+      if vim.fn.mode(1) == "nt" then vim.api.nvim_feedkeys("i", "n", false) end
+    end
+  end)
+end
+
+-- The current tab's task has an agent to stop: running, or still starting.
+function M.stoppable()
+  local workspace = core.current()
+  if not workspace then return false end
+  local job = core.jobs[workspace.id]
+  local busy = workspace.busy and workspace.busy.name
+  return (job ~= nil and not job.exited) or busy == "start" or busy == "restart"
+end
+
+-- Stop the current tab's task agent without going through the panel; work and session are kept.
+function M.stop()
+  local workspace = core.current()
+  if not workspace then return core.notify("Not in a task tab; stop tasks with x in " .. core.key("panel"), vim.log.levels.WARN) end
+  if not M.stoppable() then return core.notify(require("taskbay.store").label(workspace) .. " has no running agent", vim.log.levels.INFO) end
+  vim.cmd.stopinsert()
+  core.task(function()
+    local job = core.jobs[workspace.id]
+    core.stop_task(workspace)
+    if not job or job.exited ~= true then return end -- still starting: core.stop said the agent will not start
+    core.notify("Stopped " .. require("taskbay.store").label(workspace) .. " and closed its tab; p in "
+      .. core.key("panel") .. " resumes it (work is kept)", vim.log.levels.INFO)
+  end)
 end
 
 -- True while context can be sent: a managed agent runs or an agent terminal exists.
@@ -130,6 +167,10 @@ function M.send(visual)
   local term = not workspace and running() or nil
   local job = workspace and core.jobs[workspace.id]
   if not term and (not job or job.exited) then return start_first() end
+  if core.prompting(job) then
+    core.show(workspace)
+    return core.notify("The agent is asking a question in its terminal; answer it, then send again", vim.log.levels.WARN)
+  end
   local file = vim.api.nvim_buf_get_name(source)
   if file == "" or vim.bo[source].buftype ~= "" then
     return core.notify("Only file buffers can be sent; switch to a file (or :write a new one)", vim.log.levels.WARN)

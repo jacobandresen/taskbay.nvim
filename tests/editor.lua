@@ -125,6 +125,12 @@ T.case("local edits, confirmed publication, conflicts, reload and agent routing"
   core.workspaces[target.id] = own
   assert(not sent, "Never send an issue draft to another issue's agent")
   vim.t.taskbay_workspace = target.id
+  core.jobs[target.id].activity = "waiting"
+  request = "Never asked"
+  expect_message(function() editor.agent(buf) end, "asking a question in its terminal")
+  assert(not sent and shown == target, "Nothing is pasted while pi asks a question; its terminal is shown")
+  core.jobs[target.id].activity = nil
+  shown = nil
   request = nil
   editor.agent(buf)
   assert(not sent, "Cancelled revision instructions must not reach pi")

@@ -13,6 +13,7 @@ T.case("a save keeps the session another editor recorded meanwhile, and a start 
   local workspace = prepare("Two editors")
   local record = T.saved(workspace)
   record.started, record.session_file = true, T.temp .. "/session.jsonl" -- what the other editor saved
+  T.write(record.session_file, { "{}" }) -- on disk, so the start keeps it (a missing one starts anew)
   core.write(core.directory(workspace) .. "/workspace.json", vim.json.encode(record))
   workspace.title = "Retitled here"
   core.save(workspace)

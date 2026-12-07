@@ -346,6 +346,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
     return e2e.job(2).exited and core.status(workspace) == "stopped" and e2e.live() == 2
       and not vim.uv.fs_stat(core.directory(workspace) .. "/owner.json")
       and lines ~= nil and row ~= nil and lines[row]:find("stopped", 1, true) ~= nil
+      and not vim.iter(vim.api.nvim_list_tabpages()):any(function(tab) return vim.t[tab].taskbay_workspace == workspace.id end)
   ]])
   assert(uv.fs_stat(worktree(2) .. "/AGENT_RESULT.md"), "Stopping keeps the agent's work")
   lua("vim.api.nvim_win_set_cursor(0, { e2e.dashboard_row(4), 0 })")

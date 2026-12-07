@@ -4,6 +4,33 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+Harden the pi agent integration, stop a task from its tab (closing the tab), and focus the main agent at startup.
+
+### Added
+
+- `Space a x` (`keys.stop`) and `:TaskbayStop` stop the current tab's task agent without opening the panel.
+
+### Changed
+
+- At startup the main tab's agent gets the focus, in its input line, so you can type to pi right away (before, the cursor stayed in your file).
+- Stopping a task yourself (`x` in the panel, `Space a x`, `:TaskbayStop`) also closes its tab; the worktree and conversation are kept and `p` in the panel resumes it.
+
+### Fixed
+
+- While pi asks whether to trust a new task worktree, the task shows "starting" instead of a false "lifecycle reporting is unavailable" error, and a task update or worktree move is pasted only after the question is answered (an Enter meant for the conversation would have trusted the folder).
+- A new task stopped while pi asked whether to trust its worktree sends its task prompt again on the next start.
+- After `c`, a task no longer stays "working" when no turn starts (the text went to one of pi's own selectors); it is idle again after 10 seconds.
+- The status pi wrote just before exiting is read before the exit is handled, a stop pressed while recovering an abandoned lock is honored, a task another Neovim runs is not reset, and a start that fails keeps the previous run's terminal for the next one.
+- Resuming a task whose saved conversation pi never wrote (stopped or crashed before the first message) starts a new conversation from the task instead of failing.
+- A task file the agent left malformed no longer blocks resuming its agent; the task update check is skipped with a warning.
+- Status from a worktree reached through a symlink is accepted; after pi's `/resume` into another directory's session, the task still tracks the agent's activity and keeps its own conversation for the next resume.
+- `pi.args` must be a list of strings without the session, mode and message arguments Taskbay sets; `pi.provider` needs `pi.model`. Invalid settings are reported instead of raising errors from the standalone agent's key or at startup.
+- Sending a file or selection, or asking for a task revision, is refused while the agent shows a question in its terminal (starting or waiting); the terminal is shown so you can answer first. Task updates sent on resume wait for the question to be answered.
+- An agent starts even when no file watcher is available (the system's inotify limits used up): its status file is polled instead.
+- The pi extension's status writes are fully best effort, a new session (`/new`, `/resume`, `/fork`) starts with an unknown outcome, and snapshots a killed agent left half-written are cleaned up.
+
 ## [0.2.8] - 2026-12-06
 
 Harden finishing tasks via GitHub PRs.
@@ -324,6 +351,8 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.3.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.8...v0.3.0
+[0.2.8]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.4...v0.2.5
