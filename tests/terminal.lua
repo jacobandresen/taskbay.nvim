@@ -25,6 +25,7 @@ function core.root() return root end
 function core.key() return "Space a p" end
 function core.agent() return require("taskbay.agents.pi") end
 function core.notify(message) notes[#notes + 1] = message end
+function core.prompting(job) return job ~= nil and not job.exited and (job.activity == "starting" or job.activity == "waiting") end
 function core.hide(win)
   if #vim.api.nvim_tabpage_list_wins(0) <= 1 then
     vim.api.nvim_win_set_buf(win, vim.api.nvim_create_buf(true, false))
@@ -137,6 +138,10 @@ source("plain.txt", { "x" })
 expect("Start the agent first (Space a p)", function() agents.send(false) end)
 reset(workspace, { channel = 7, exited = true })
 expect("Start the agent first (Space a p)", function() agents.send(false) end)
+reset(workspace, { channel = 7, activity = "waiting" })
+source("asking.txt", { "x" })
+expect("asking a question in its terminal", function() agents.send(false) end)
+assert(#sent == 0, "Nothing is pasted while the agent asks a question")
 reset(workspace, { channel = 7 })
 source(nil, { "x" })
 expect("Only file buffers can be sent", function() agents.send(false) end)

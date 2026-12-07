@@ -15,8 +15,13 @@ class PiExtensionTest(unittest.TestCase):
         if not (source / "settings.json.template").exists():
             self.skipTest(f"no pi settings template in {source}")
         settings = json.loads((source / "settings.json.template").read_text())
+        models = json.loads((source / "models.json").read_text())
+        # pi falls back to another model when the template's default is not configured: expect that one.
+        listed = [m["id"] for m in models.get("providers", {}).get(settings["defaultProvider"], {}).get("models", [])]
+        if listed and settings["defaultModel"] not in listed:
+            settings["defaultModel"] = listed[0]
         (Path(directory) / "settings.json").write_text(json.dumps(settings))
-        (Path(directory) / "models.json").write_text((source / "models.json").read_text())
+        (Path(directory) / "models.json").write_text(json.dumps(models))
         return f"{settings['defaultProvider']}/{settings['defaultModel']}"
 
     @unittest.skipUnless(shutil.which("pi"), "pi is not installed")

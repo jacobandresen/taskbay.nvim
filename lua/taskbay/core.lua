@@ -117,6 +117,7 @@ local default_keys = {
   agent = "<leader>ap",
   toggle = "<F6>",
   quit = "<leader>aq",
+  stop = "<leader>ax",
   remote = "<leader>aG",
   task = "<leader>av",
   send = "<leader>as",
@@ -991,8 +992,20 @@ function M.accept_status(workspace, job, data)
   then
     return false
   end
-  if not vim.tbl_contains({ "idle", "working", "waiting", "exited" }, data.activity) then return false end
-  if data.cwd ~= workspace.path or type(data.session) ~= "string" then return false end
+  if not vim.tbl_contains({ "starting", "idle", "working", "waiting", "exited" }, data.activity) then return false end
+  -- Only "starting" (pi asking whether to trust the worktree, before any session) comes without a session.
+  if type(data.cwd) ~= "string" or type(data.session) ~= (data.activity == "starting" and "nil" or "string") then
+    return false
+  end
+  -- In the worktree (also through a symlink): the reported session is the task's. Elsewhere (pi's
+  -- /resume opened another directory's session) only the activity counts; the task keeps its session.
+  local own = data.cwd == workspace.path or (pcall(M.real, data.cwd) and M.real(data.cwd) == workspace.path)
+  if not own and not job.foreign_session then
+    job.foreign_session = true
+    notify(tasks.label(workspace) .. "'s agent switched to a session outside its worktree; resuming the task "
+      .. "returns to the task's own conversation", vim.log.levels.WARN)
+  end
+  if own then job.foreign_session = nil end
   local settled = job.activity ~= "idle" and data.activity == "idle"
   local needs_input = job.activity ~= "waiting" and data.activity == "waiting" and M.current() ~= workspace
   local outcome = type(data.outcome) == "string" and data.outcome or nil
@@ -1003,7 +1016,8 @@ function M.accept_status(workspace, job, data)
   if settled then job.settled_at = uv.hrtime() end
   job.model = type(data.model) == "string" and M.clean(data.model) or nil
   local session_file = type(data.session_file) == "string" and data.session_file or nil
-  if workspace.session ~= data.session or workspace.session_file ~= session_file then
+  if own and data.session then job.session_seen = true end
+  if own and data.session and (workspace.session ~= data.session or workspace.session_file ~= session_file) then
     workspace.session, workspace.session_file = data.session, session_file
     M.save(workspace)
   end
@@ -1115,8 +1129,8 @@ end
 local function send_update(workspace, task)
   local body = task.body or ""
   local summary = body
-  if #body > 1500 then
-    summary = body:sub(1, 1500)
+  if vim.fn.strchars(body) > 1500 then
+    summary = vim.fn.strcharpart(body, 0, 1500) -- whole characters: the paste must stay valid UTF-8
       .. (workspace.source == "local" and ("\n\n... (truncated; read " .. tasks.file(workspace) .. " if needed)") or "\n\n... (truncated)")
       .. unchecked_section(task)
   end
@@ -1132,12 +1146,16 @@ end
 -- Number of managed agents that have not exited yet.
 function M.live() return #vim.tbl_filter(function(job) return not job.exited end, vim.tbl_values(M.jobs)) end
 
+-- The agent shows a question in its terminal: pi starting (it may be asking whether to trust the
+-- worktree) or waiting on a prompt. Text pasted then could answer it (its newlines act as Enter).
+function M.prompting(job) return job ~= nil and not job.exited and (job.activity == "starting" or job.activity == "waiting") end
+
 -- Bracketed paste of text into a task's agent; a truthy submit adds Enter after a
 -- short delay so the agent receives the paste first.
 -- Returns whether the text was sent. The channel closes before on_exit marks the job exited.
 function M.paste(workspace, text, submit)
   local job = M.jobs[workspace.id]
-  if not job or job.exited then return false end
+  if not job or job.exited or M.prompting(job) then return false end
   if not pcall(vim.api.nvim_chan_send, job.channel, require("taskbay.terminal").bracketed(text)) then return false end
   if submit then
     vim.defer_fn(function()
@@ -1182,20 +1200,41 @@ local function settle_rename(workspace)
 end
 
 local function watch_status(workspace, job, status_file)
+  local function read()
+    local ok, data = pcall(M.read_json, status_file)
+    if not ok then return notify("Cannot read agent status: " .. status_file) end
+    M.accept_status(workspace, job, data)
+  end
   local watcher, watcher_error = uv.new_fs_event()
-  if not watcher then return nil, watcher_error end
-  job.watcher = watcher
-  return job.watcher:start(
+  local started = watcher and watcher:start(
     directory(workspace),
     {},
     vim.schedule_wrap(function(err, filename)
       if err then return notify("Agent status watcher: " .. err) end
       if filename ~= job.run .. ".json" or job.exited then return end
-      local ok, data = pcall(M.read_json, status_file)
-      if not ok then return notify("Cannot read agent status: " .. status_file) end
-      M.accept_status(workspace, job, data)
+      read()
     end)
   )
+  if started then
+    job.watcher = watcher
+    return true
+  end
+  if watcher and not watcher:is_closing() then watcher:close() end
+  -- No file watcher (the system's inotify limits can be used up): poll the status file instead.
+  local timer, timer_error = uv.new_timer()
+  if not timer then return nil, tostring(watcher_error or timer_error) end
+  job.watcher = timer
+  local seen
+  timer:start(250, 500, vim.schedule_wrap(function()
+    if job.exited then return end
+    local stat = uv.fs_stat(status_file)
+    local key = stat and (stat.mtime.sec .. "." .. stat.mtime.nsec .. "." .. stat.ino .. "." .. stat.size)
+    if key and key ~= seen then
+      seen = key
+      read()
+    end
+  end))
+  return true
 end
 
 -- A new run (resume or restart) takes over the windows of the previous run's terminal.
@@ -1246,10 +1285,20 @@ function M.start(workspace, issue)
     "Agent limit reached; stop a task from " .. M.key("panel") .. " before starting another")
   local agent = M.agent()
   agent.check()
+  if workspace.session_file and not uv.fs_stat(workspace.session_file) then
+    local owner = owner_of(directory(workspace) .. "/owner.json")
+    assert(not (owner and owner.token ~= token and (alive(owner.pid) or alive(owner.job_pid))),
+      "Another Neovim runs " .. tasks.label(workspace) .. "'s agent; resume it there")
+    -- pi writes the session file with the first message: stopped (or failed) before that, there is no
+    -- conversation to resume and none to lose. A new one starts from the task, told to check the worktree.
+    notify(tasks.label(workspace) .. " has no saved conversation (pi saves it with the first message); "
+      .. "starting a new one from the task", vim.log.levels.INFO)
+    workspace.restarts = (workspace.restarts or 0) + 1
+    workspace.session = session_name(workspace) .. "-r" .. workspace.restarts
+    workspace.session_file, workspace.started, workspace.moved_from = nil, nil, nil
+    M.save(workspace)
+  end
   if workspace.session_file then
-    assert(uv.fs_stat(workspace.session_file),
-      "Saved agent session is missing (pi saves it after the first message); inspect the worktree, then R in "
-        .. M.key("panel") .. " starts a new conversation")
     assert(agent.session_matches(workspace.session_file, workspace),
       "Saved agent session identity or working directory does not match")
   elseif workspace.started then
@@ -1261,8 +1310,14 @@ function M.start(workspace, issue)
   end
   local update
   if workspace.started and workspace.source == "local" then
-    local current = tasks.get(workspace)
-    if workspace.task_sha and M.task_hash(current) ~= workspace.task_sha then update = current end
+    -- The agent edits the task file (its checklist): one it left malformed must not block resuming.
+    local ok, current = pcall(tasks.get, workspace)
+    if not ok then
+      notify(tasks.label(workspace) .. "'s task file cannot be read, so no task update is sent: "
+        .. (tostring(current):gsub("^[^\n]-/lua/taskbay/[%w_/]+%.lua:%d+: ", "")), vim.log.levels.WARN)
+    elseif workspace.task_sha and M.task_hash(current) ~= workspace.task_sha then
+      update = current
+    end
   end
   if not workspace.started and workspace.source == "local" then
     workspace.title = M.clean(issue.title)
@@ -1281,13 +1336,20 @@ function M.start(workspace, issue)
   if workspace.stop_pending then return end
   local previous = M.jobs[workspace.id]
   M.lock(workspace, run)
+  -- The lock may have asked to recover an abandoned owner; a stop meanwhile still wins.
+  if workspace.stop_pending or M.quitting then
+    M.unlock(workspace)
+    return
+  end
   if M.live() >= M.settings().max_agents then
     M.unlock(workspace)
     error("Agent limit reached during ownership recovery; workspace kept for later", 0)
   end
   -- Owned now: earlier runs' status and prompt files are spent.
   for name in vim.fs.dir(directory(workspace)) do
-    if (name:match("^%x+%.json$") or name:match("^%x+%-task%.md$")) and name:sub(1, #run) ~= run then
+    -- (with the temporary snapshots an agent killed mid-write leaves behind)
+    if (name:match("^%x+%.json$") or name:match("^%x+%.json%.%d+%.tmp$") or name:match("^%x+%-task%.md$"))
+      and name:sub(1, #run) ~= run then
       uv.fs_unlink(directory(workspace) .. "/" .. name)
     end
   end
@@ -1302,6 +1364,8 @@ function M.start(workspace, issue)
     close_watcher(job)
     job.exited, job.activity = true, "error"
     wipe_buffers({ buf })
+    -- The previous run's terminal stays the task's: the next start takes over its windows.
+    if previous and previous ~= job and vim.api.nvim_buf_is_valid(previous.buf) then job.buf = previous.buf end
     M.unlock(workspace)
     error(message, 0)
   end
@@ -1314,11 +1378,15 @@ function M.start(workspace, issue)
       env = agent.env(status_file, run),
       on_exit = function(_, code)
         vim.schedule(function()
+          -- A last snapshot may not have been read yet (events coalesce, polling lags).
+          local read, data = pcall(M.read_json, status_file)
+          if read then M.accept_status(workspace, job, data) end
           job.exited, job.activity = true, (job.stop_requested or code == 0) and "stopped" or "error"
           close_watcher(job)
           if M.jobs[workspace.id] == job then
-            -- A new conversation whose agent never reported got no prompt: p sends it again.
-            if spec.prompt_file and not job.sequence then
+            -- A new conversation whose agent never reported a session (it may have stopped at pi's
+            -- trust question) got no prompt: p sends it again.
+            if spec.prompt_file and not job.session_seen then
               workspace.started = nil
               M.save(workspace)
             end
@@ -1326,7 +1394,7 @@ function M.start(workspace, issue)
             M.changed()
             M.task(function() M.refresh(workspace) end)
             if not job.stop_requested and code ~= 0 then
-              notify(tasks.label(workspace) .. " exited with code " .. code)
+              notify(tasks.label(workspace) .. " exited with code " .. code .. "; its terminal shows why")
             end
           end
         end)
@@ -1353,10 +1421,11 @@ function M.start(workspace, issue)
   if update or moved then
     -- Resumed after the task file changed or the worktree moved: tell the conversation once
     -- the agent reports it is ready.
-    local deadline = uv.now() + 30000
+    local deadline = uv.now() + 300000 -- the user may first answer pi's trust question
     local function ready()
       if M.jobs[workspace.id] ~= job or job.exited then return end
-      if job.sequence then
+      -- Not while pi shows a question (whether to trust the worktree, a prompt): Enter would answer it.
+      if job.sequence and not M.prompting(job) then
         if moved then
           if M.paste(workspace, "This task's worktree moved from " .. moved .. " to " .. workspace.path
             .. " (branch " .. workspace.branch .. "). Use paths under the new worktree from now on.", not update) then
@@ -1653,6 +1722,21 @@ function M.sync_prs(repo)
   return { merged = merged, closed = closed }
 end
 
+-- A stop the user asks for (x in the panel, the stop key, :TaskbayStop): the agent stops and the
+-- task's tabs close. The worktree and conversation stay; Enter or p in the panel brings them back.
+-- Finishing, restarting, deleting and quitting stop agents through M.stop and handle tabs themselves.
+function M.stop_task(workspace)
+  local job = M.jobs[workspace.id]
+  local live = job and not job.exited
+  local starting = workspace.busy and (workspace.busy.name == "start" or workspace.busy.name == "restart")
+  if not live and not starting then return false end
+  M.stop(workspace)
+  if live then assert(wait_until(function() return job.exited end, 100), "The agent did not stop; inspect its terminal") end
+  close_tabs(workspace)
+  M.changed()
+  return true
+end
+
 function M.stop(workspace)
   local job = M.jobs[workspace.id]
   local starting = workspace.busy and (workspace.busy.name == "start" or workspace.busy.name == "restart")
@@ -1778,6 +1862,14 @@ function M.continue(workspace)
   -- Until the agent's next snapshot: a second c must not ask again.
   job.activity = "working"
   M.changed()
+  -- No turn started (the paste went to one of pi's own selectors, which report nothing): not working.
+  local sequence = job.sequence
+  vim.defer_fn(function()
+    if M.jobs[workspace.id] == job and not job.exited and job.sequence == sequence and job.activity == "working" then
+      job.activity = "idle"
+      M.changed()
+    end
+  end, 10000)
   notify("Asked " .. tasks.label(workspace) .. " to continue", vim.log.levels.INFO)
 end
 

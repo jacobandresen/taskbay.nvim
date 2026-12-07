@@ -70,7 +70,7 @@ local function safe(text) return (core.clean(text):gsub("%%", "%%%%")) end
 -- Nerd Font glyphs for agent states; the plain text always follows.
 local glyph = {
   starting = "\u{f110}", working = "\u{f110}", waiting = "\u{f252}", unknown = "\u{f059}",
-  idle = "\u{f017}", ["no changes"] = "\u{f056}", stopping = "\u{f011}", stopped = "\u{f011}",
+  idle = "\u{f017}", ["no changes"] = "\u{f056}", stopping = "\u{f011}", stopped = "\u{f011}", exited = "\u{f011}",
   finished = "\u{f00c}", error = "\u{f06a}", missing = "\u{f06a}", new = "\u{f067}",
   prepared = "\u{f28b}", external = "\u{f08e}", ["in review"] = "\u{f407}", ["pr closed"] = "\u{f00d}",
 }
@@ -272,7 +272,8 @@ local function help_lines()
     "## Global",
     core.key("agent") .. " / " .. core.key("toggle") .. "  agent  ·  "
       .. core.key("new") .. "  new  ·  " .. core.key("quit") .. "  quit",
-    core.key("task") .. "  task  ·  " .. core.key("revise") .. "  revise (in task)",
+    core.key("task") .. "  task  ·  " .. core.key("revise") .. "  revise (in task)  ·  "
+      .. core.key("stop") .. "  stop",
     core.key("send") .. "  send file/selection",
     "",
     '"finished" means merged into your checkout.',
@@ -536,7 +537,10 @@ function M.dashboard(reveal)
     R = { run(core.restart), "Restart in a New Conversation" },
     m = { run(core.finish), "Finish (Commit + Merge)" },
     -- Stopping and continuing keep the panel open so the status change shows live.
-    x = { run(core.stop, nil, true), "Stop Agent" },
+    -- The task's tabs close; a panel shown over one of them opens again where the user lands.
+    x = { run(function(w)
+      if core.stop_task(w) and not panel_open() then M.dashboard(w.id) end
+    end, nil, true), "Stop Agent and Close Its Tab" },
     c = { run(core.continue, nil, true), "Continue" },
     d = { action(review.review), "Diff" },
     -- In a task: a missing worktree is then reported, not raised out of the key mapping.
@@ -690,6 +694,8 @@ local function commands()
       local info = vim.b.taskbay_task
       require("taskbay.editor").open(info and info.target or nil, true)
     end, { desc = "Reload the remote issue after confirming draft replacement" } },
+    TaskbayStop = { function() require("taskbay.terminal").stop() end,
+      { desc = "Stop the current task's agent (work and session are kept)" } },
     TaskbayQuit = { core.quit, { desc = "Confirm stopping managed agents and quit safely" } },
   }
 end
@@ -750,12 +756,14 @@ function M.setup()
   local keys = core.settings().keys
   local dynamic_maps = {
     { keys.task, edit.open, "Task Text", "task", "n" },
+    -- Stopping needs a running (or starting) agent in the current task tab.
+    { keys.stop, agents.stop, "Stop the Task's Agent", "stop", "n" },
     -- Sending context needs a live agent anywhere (a task's or a standalone terminal).
     { keys.send, function() agents.send(false) end, "Send File to the Agent", "agent", "n" },
     { keys.send, function() agents.send(true) end, "Send Selection to the Agent", "agent", "x" },
   }
   local function refresh_dynamic_maps()
-    local state = { task = task_selected(), agent = agents.available() }
+    local state = { task = task_selected(), agent = agents.available(), stop = agents.stoppable() }
     for _, map in ipairs(dynamic_maps) do
       local mode, active = map[5], state[map[4]]
       local id = mode .. ":" .. map[1]

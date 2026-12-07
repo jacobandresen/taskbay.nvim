@@ -324,6 +324,10 @@ function M.agent(buf)
     end
     local job = core.jobs[workspace.id]
     assert(job and not job.exited, "Start the agent first (" .. core.key("agent") .. ")")
+    if core.prompting(job) then
+      core.show(workspace)
+      error("The agent is asking a question in its terminal; answer it first", 0)
+    end
     local request = core.input("How should the agent revise this task? ", "")
     if not request or vim.trim(request) == "" then
       return core.notify("No revision request entered; nothing was sent to the agent", vim.log.levels.WARN)
@@ -338,7 +342,7 @@ function M.agent(buf)
       .. "and the Markdown task body. Read the existing file first. Do not publish the issue, "
       .. "run issue tracker commands (gh, glab, ...), change other repository files, or delegate this task. "
       .. "Leave the revised draft for human review in Neovim.\nRequested revision:\n" .. request
-    core.paste(workspace, prompt)
+    assert(core.paste(workspace, prompt), "The agent is busy with a question or has stopped; nothing was sent")
     core.show(workspace)
     core.notify("Draft revision pasted into the agent; press Enter there to submit", vim.log.levels.INFO)
   end)
