@@ -40,6 +40,20 @@ local function titled(target, width)
   return title ~= "" and (slug(title):sub(1, width):gsub("%-+$", "")) or nil
 end
 
+---@class taskbay.RemoteDriver
+---@field title? string
+---@field glyph? string
+---@field repository fun(root: string): table
+---@field list fun(repo: table, query?: string, limit?: number, opts?: table): table[], string[]?
+---@field get fun(target: table): table
+---@field update fun(target: table, title: string, body: string, extra?: table)
+---@field create fun(repo: table, title: string, body?: string): table
+---@field normalise? fun(raw: table): table
+---@field find_pr? fun(repo: table, head: string): table?
+---@field create_pr? fun(repo: table, opts: table): table
+---@field pr_status? fun(repo: table, number: integer): table
+
+---@return taskbay.RemoteDriver
 function M.remote(name)
   if not providers[name] then
     local ok, driver = pcall(require, "taskbay.remotes." .. name)
@@ -144,8 +158,8 @@ local function task_files(target, problems)
 end
 
 -- A local task's target in repo (a local repository) without reading its file.
-function M.local_target(repo, number, task_file)
-  return { source = "local", task_root = repo.root, repo = repo.repo, host = "local", number = number,
+function M.local_target(repo, task_number, task_file)
+  return { source = "local", task_root = repo.root, repo = repo.repo, host = "local", number = task_number,
     path = repo.root, task_file = task_file }
 end
 
@@ -233,8 +247,9 @@ providers["local"] = {
       return task
     end)
     vim.uv.fs_close(lock)
-    assert(vim.uv.fs_unlink(lock_path))
+    local unlinked, unlink_err = vim.uv.fs_unlink(lock_path)
     if not ok then error(item, 0) end
+    assert(unlinked, unlink_err)
     return item
   end,
 }
@@ -318,7 +333,7 @@ function M.get_meta(target, task_path)
   local path = M.meta_path(target, task_path)
   if not vim.uv.fs_stat(path) then return {} end
   local ok, data = pcall(core().read_json, path)
-  assert(ok and type(data) == "table", "Task metadata must be one JSON object: " .. path)
+  assert(ok and type(data) == "table" and not vim.islist(data), "Task metadata must be one JSON object: " .. path)
   return data
 end
 

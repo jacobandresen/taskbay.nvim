@@ -5,7 +5,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
   name = "remote", settings = { remote = "fake", remote_enabled = true },
 })
 local root = T.create_repository("repo", {}).root
-_G.LazyVim = { root = setmetatable({}, { __call = function() return root end }) }
+T.root(root)
 local messages = T.messages
 
 local issues, updates = {
@@ -14,8 +14,8 @@ local issues, updates = {
 }, {}
 package.loaded["taskbay.remotes.fake"] = {
   title = "Fake", glyph = "F",
-  repository = function(root)
-    local repo = require("taskbay.store").checkout(root)
+  repository = function(dir)
+    local repo = require("taskbay.store").checkout(dir)
     repo.repo, repo.host = "team/proj", "fake.example"
     return repo
   end,
@@ -33,7 +33,7 @@ package.loaded["taskbay.remotes.fake"] = {
 local core, tasks = require("taskbay.core"), require("taskbay.store")
 local editor, fields = require("taskbay.editor"), require("taskbay.fields")
 local choice
-core.choose = function(items) return choice or items[2] end
+rawset(core, "choose", function(items) return choice or items[2] end)
 local await = T.await
 local function last(text) return messages[#messages]:find(text, 1, true) ~= nil end
 

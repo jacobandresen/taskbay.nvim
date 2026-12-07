@@ -4,15 +4,18 @@ import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension from "../../agents/pi/extension.ts";
 
-export default async function (pi: ExtensionAPI) {
-  const handlers = new Map<string, Function[]>();
-  await extension({
+export default function (pi: ExtensionAPI) {
+  type Handler = (event: unknown, ctx: unknown) => unknown;
+  const handlers = new Map<string, Handler[]>();
+  const record = (event: string, handler: Handler) => {
+    const callbacks = handlers.get(event) ?? [];
+    callbacks.push(handler);
+    handlers.set(event, callbacks);
+    return () => {};
+  };
+  extension({
     ...pi,
-    on(event, handler) {
-      const callbacks = handlers.get(event) ?? [];
-      callbacks.push(handler);
-      handlers.set(event, callbacks);
-    },
+    on: record as ExtensionAPI["on"],
     registerTool() {},
     registerCommand() {},
     registerShortcut() { throw new Error("Inspector shortcuts must not be registered"); },
@@ -23,8 +26,10 @@ export default async function (pi: ExtensionAPI) {
       assert(callback, `Missing ${name}`);
       return callback(value, ctx);
     };
-    const snapshot = () => JSON.parse(readFileSync(process.env.NVIM_PI_STATUS!, "utf8"));
-    const trust = await invoke("project_trust", { type: "project_trust", cwd: ctx.cwd });
+    const statusFile = process.env.NVIM_PI_STATUS;
+    assert(statusFile, "NVIM_PI_STATUS must be set");
+    const snapshot = () => JSON.parse(readFileSync(statusFile, "utf8"));
+    const trust = (await invoke("project_trust", { type: "project_trust", cwd: ctx.cwd })) as { trusted?: string };
     assert.equal(trust.trusted, "undecided", "Trust stays the user's decision");
     assert.equal(snapshot().activity, "starting");
     assert.equal(snapshot().session, undefined);
@@ -47,6 +52,22 @@ export default async function (pi: ExtensionAPI) {
     await invoke("session_start", event);
     await invoke("session_shutdown", { reason: "quit" });
     assert.equal(snapshot().activity, "exited");
-    writeFileSync(join(dirname(process.env.NVIM_PI_STATUS!), "contract-ok"), "ok");
+    for (const invalid of [-5, 0, Number.MAX_SAFE_INTEGER]) {
+      writeFileSync(statusFile, JSON.stringify({ run: process.env.NVIM_PI_RUN, sequence: invalid }));
+      const reHandlers = new Map<string, Handler[]>();
+      extension({
+        ...pi,
+        on: ((name: string, fn: Handler) => {
+          reHandlers.set(name, [fn]);
+          return () => {};
+        }) as ExtensionAPI["on"],
+        registerTool() {},
+        registerCommand() {},
+        registerShortcut() {},
+      });
+      await reHandlers.get("project_trust")?.[0]?.({ type: "project_trust", cwd: ctx.cwd }, ctx);
+      assert.equal(snapshot().sequence, 1, `Out-of-range sequence ${invalid} must reset numbering cleanly`);
+    }
+    writeFileSync(join(dirname(statusFile), "contract-ok"), "ok");
   });
 }

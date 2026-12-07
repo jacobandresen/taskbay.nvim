@@ -3,7 +3,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
 local tasks, ui = require("taskbay.store"), require("taskbay.ui")
 local a, b = T.create_repository("alpha"), T.create_repository("beta")
 local root = a.root
-_G.LazyVim = { root = function() return root end }
+T.root(function() return root end)
 local function text() return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n") end
 
 T.case("switching repositories", function()

@@ -6,7 +6,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
 local core, tasks, editor, fields = require("taskbay.core"), require("taskbay.store"), require("taskbay.editor"),
   require("taskbay.fields")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = function() return repository.root end }
+T.root(repository.root)
 
 T.case("Fields saved while a publish runs are kept for the next publish", function()
   local gh = tasks.remote("github")
@@ -56,16 +56,16 @@ T.case("a task renamed elsewhere is saved to its current file, not a second one"
   vim.cmd("write")
   T.sleep(300)
   local items, problems = tasks.list(repository, nil, 50)
-  assert(#problems == 0 and #vim.fn.readdir(repository.root .. "/.tasks") == 1, vim.inspect(problems))
+  assert(#items == 1 and #(problems or {}) == 0 and #vim.fn.readdir(repository.root .. "/.tasks") == 1, vim.inspect(problems))
   assert(T.notified("renamed to 001-new-title.md meanwhile"), table.concat(T.messages, "\n"))
   assert(pcall(tasks.create, repository, "Another task"), "New tasks must still be created")
 end)
 
 T.case("a task file cut short by a failed write leaves nothing behind", function()
   local write = vim.uv.fs_write
-  vim.uv.fs_write = function(fd, data, offset) return write(fd, data:sub(1, 4), offset) end -- disk full
+  rawset(vim.uv, "fs_write", function(fd, data, offset) return write(fd, data:sub(1, 4), offset) end) -- disk full
   local ok = pcall(tasks.create, repository, "Cut short")
-  vim.uv.fs_write = write
+  rawset(vim.uv, "fs_write", write)
   local _, problems = tasks.list(repository, nil, 50)
   assert(not ok and #problems == 0, vim.inspect(problems))
 end)

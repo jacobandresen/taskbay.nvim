@@ -7,10 +7,10 @@ local tasks = require("taskbay.store")
 local editor = require("taskbay.editor")
 local fields = require("taskbay.fields")
 local temp = T.temp
-_G.LazyVim = { root = setmetatable({}, { __call = function() return temp .. "/repo" end }) }
+T.root(temp .. "/repo")
 local messages = T.messages
 local choice = "Cancel"
-core.choose = function() return choice end
+rawset(core, "choose", function() return choice end)
 
 local remote = { title = "Tracked issue", body = "Upstream body", url = "https://github.com/test/repo/issues/42",
   state = "OPEN", milestone = { title = "v1" }, -- gh reports state in capitals
@@ -21,7 +21,7 @@ local remote = { title = "Tracked issue", body = "Upstream body", url = "https:/
   projectItems = { id = "PVT_1" } }
 local original_run = core.run
 local edits = {}
-core.run = function(argv, cwd, optional, stdin)
+rawset(core, "run", function(argv, cwd, optional, stdin)
   if argv[1] == "gh" then
     if argv[2] == "repo" then
       return { code = 0, stdout = vim.json.encode({
@@ -34,7 +34,7 @@ core.run = function(argv, cwd, optional, stdin)
     return { code = 0, stdout = "updated" }
   end
   return original_run(argv, cwd, optional, stdin)
-end
+end)
 local await = T.await
 local function baseline()
   return vim.json.decode(table.concat(vim.fn.readfile(
@@ -248,14 +248,14 @@ T.case("minimal task view, sidecar edits, snapshot intact, publish diffs", funct
   await(function() end)
   assert(vim.b.taskbay_task and vim.b.taskbay_task.target.number == 42, "Closing Fields reopens an unloaded draft")
   -- Saving a task's fields refreshes its workspace row.
-  local changed = core.changed
-  local refreshed
-  core.changed = function() refreshed = true end
+  local refreshed = false
+  local restore_changed = T.stub(core, "changed", function() refreshed = true end)
   core.workspaces.probe = vim.deepcopy(task)
   await(function() fields.open(task) end)
   vim.cmd("silent write")
   assert(vim.wait(3000, function() return refreshed end, 10), "Saving fields refreshes the task's workspace")
-  core.workspaces.probe, core.changed = nil, changed
+  core.workspaces.probe = nil
+  restore_changed()
 end)
 
 T.done("taskbay fields: minimal task view, sidecar edits, snapshot intact, publish diffs passed")

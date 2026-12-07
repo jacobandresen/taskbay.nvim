@@ -15,7 +15,7 @@ end
 T.case("the panel shows the valid task and reports the broken one", function()
   local repository = T.create_repository("panel")
   T.write_tasks(repository, "no_blank_line")
-  _G.LazyVim = { root = function() return repository.root end }
+  T.root(repository.root)
   vim.cmd.edit(vim.fn.fnameescape(repository.root .. "/README.md"))
   require("taskbay.ui").dashboard()
   assert(vim.wait(3000, function() return T.notified("Skipped malformed task files") end, 10), table.concat(T.messages, "\n"))

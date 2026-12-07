@@ -16,14 +16,14 @@ local function changed_destination(name, change, with_agent)
   } })
   local stop_wait = core.stop_wait
   if with_agent then
-    core.stop_wait = function(...)
+    rawset(core, "stop_wait", function(...)
       local stopped = stop_wait(...)
       change(repo)
       return stopped
-    end
+    end)
   end
   local ok, err = pcall(T.await, function() core.finish(workspace) end)
-  core.stop_wait = stop_wait
+  rawset(core, "stop_wait", stop_wait)
   assert(not ok and tostring(err):find("Merge destination branch changed", 1, true), tostring(err))
   assert(not workspace.finished and not T.saved(workspace).finished, "A refused merge must not mark the task finished")
   assert(T.git(repo.root, "rev-parse", "main") == original, "The approved branch must remain unchanged")

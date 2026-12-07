@@ -8,13 +8,13 @@ local function imported_map(root)
   local map, dir = {}, root .. "/.tasks"
   if not vim.uv.fs_stat(dir) then return map end
   for name, kind in vim.fs.dir(dir) do
-    local digits = (kind == "file" or kind == "link") and name:match("^(%d+)%.json$")
-    if digits then
+    local id = (kind == "file" or kind == "link") and tonumber(name:match("^(%d+)%.json$"))
+    if id and tasks.valid_id(id) then
       local ok, meta = pcall(core.read_json, dir .. "/" .. name)
-      local origin = ok and type(meta) == "table" and meta.origin
+      local origin = ok and type(meta) == "table" and not vim.islist(meta) and meta.origin
       if type(origin) == "string" and origin ~= "" then
         map[origin] = map[origin] or {}
-        table.insert(map[origin], tonumber(digits))
+        table.insert(map[origin], id)
       end
     end
   end
@@ -280,7 +280,7 @@ local function import_now(repo, items)
 end
 
 local function reload_synced_buffer(old_path, target)
-  local buf = vim.fn.bufnr(old_path)
+  local buf = core.find_buffer(old_path)
   if buf < 0 or not vim.api.nvim_buf_is_loaded(buf) then return end
   local new_path = tasks.file(target)
   local editor = require("taskbay.editor")
@@ -302,7 +302,7 @@ local function sync_existing(local_repo, local_id, origin, issue)
   local local_title, local_body = existing.title, existing.body or ""
   local text_updated = false
   if local_title ~= remote_title or local_body ~= remote_body then
-    local buf = vim.fn.bufnr(existing.url)
+    local buf = core.find_buffer(existing.url)
     local dirty = buf >= 0 and vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified
     -- Sidecars from before v0.2.0 lack a synced baseline; the issue snapshot taken at import is one.
     -- With no baseline at all the local text is kept: it may hold edits.
@@ -452,9 +452,9 @@ function M.export_task(target)
   target = target or (vim.b.taskbay_task and vim.b.taskbay_task.target) or core.current()
   return copy_task(function()
     assert(target and target.source == "local", "Open a local task or activate its workspace before exporting")
-    local repo = core.repository(target.task_root, core.settings().remote)
+    local repo = core.repository(target.task_root or target.root, core.settings().remote)
     local path = tasks.file(target)
-    local buf = vim.fn.bufnr(path)
+    local buf = core.find_buffer(path)
     if buf >= 0 and vim.api.nvim_buf_is_loaded(buf) then require("taskbay.editor").save(buf) end
     local task = tasks.get(target)
     local action = "Create " .. core.remote().title .. " issue"

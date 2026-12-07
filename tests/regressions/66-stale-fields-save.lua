@@ -3,7 +3,7 @@
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-66" })
 local tasks, fields = require("taskbay.store"), require("taskbay.fields")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = function() return repository.root end }
+T.root(repository.root)
 
 T.case("a stale Fields buffer does not revert newer metadata", function()
   local target = vim.tbl_extend("force", tasks.create(repository, "Fields task"), { task_root = repository.root })

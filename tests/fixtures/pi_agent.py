@@ -59,7 +59,7 @@ if raw:
     tty.setraw(0, termios.TCSANOW)
 eol = "\r\n" if raw else "\n"
 record("started", title=title, prompt=prompt, args=args)
-print(f"scripted pi: {'resumed ' + session if resumed else title}", end=eol, flush=True)
+print(f"scripted pi: {f'resumed {session}' if resumed else title}", end=eol, flush=True)
 publish("idle")
 if prompt:
     publish("working")

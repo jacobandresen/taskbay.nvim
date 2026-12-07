@@ -47,17 +47,20 @@ agents run with your user's permissions.
 3. WORKFLOW                                                 *taskbay-workflow*
 
 1. Space a n opens a new task with an Actions checklist. Write the title
-   after "# " and the body, then |:write|. Tasks are plain files: .tasks/NNN-slug.md, with an optional
-   .tasks/NNN.json for labels, assignees, milestone, state and relations.
+   after "# " and the body, then |:write|. Tasks are plain files:
+   .tasks/NNN-slug.md, with an optional .tasks/NNN.json for labels,
+   assignees, milestone, state and relations.
 2. Space a w opens the panel, the hub for everything. Enter starts a new task:
    taskbay creates <repo>-worktrees/N-title-slug on branch task/N-title-slug
    from HEAD and starts the agent in a tab of its own. When the title changes,
-   the worktree and branch are renamed once no agent runs there and no file under it has unsaved changes.
+   the worktree and branch are renamed once no agent runs there and no file
+   under it has unsaved changes.
 3. Rows show each agent's status (working, waiting, idle, no changes, ...) and
    checklist progress. d shows the diff, c sends an idle agent back to work,
    R restarts with the edited task in a new conversation (the worktree stays).
-4. m stops the agent, commits the worktree and merges the branch into your
-   checkout, after confirmation.
+4. m stops the agent, commits the worktree, and merges the branch into your
+   checkout (or pushes and opens a GitHub PR when enabled; see "finish_mode"),
+   after confirmation.
 
 At most "max_agents" agents run at once; further tasks are prepared.
 Press p in the panel when a slot is free.
@@ -86,7 +89,7 @@ In the panel (? lists the keys):
                   (worktree and conversation are kept)
   c               ask an idle agent to continue
   R               restart in a new conversation
-  m               finish: commit, merge into your checkout, mark finished
+  m               finish: commit, then merge locally or push and open a PR
   d               diff (falls back to recorded base when worktree is clean)
   v / f           task text / fields
   X               delete the task, its worktree, branch and session
@@ -165,11 +168,12 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     agent = "pi",            -- taskbay/agents/<agent>.lua
     remote = "github",       -- taskbay/remotes/<remote>.lua
     remote_enabled = false,  -- tracker integration off until enabled
+    finish_mode = "ask",     -- "local", "pr", or "ask" (PR when enabled)
     startup_agent = true,    -- show the main tab's agent at startup
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
     keys = {},               -- any subset of: panel, new, agent, toggle,
-                             -- task, send, review, quit, stop, remote,
-                             -- revise, publish
+                             -- task, send, quit, stop, remote, revise,
+                             -- publish
     pi = { cmd = "pi", args = {}, provider = nil, model = nil },
   })
 <

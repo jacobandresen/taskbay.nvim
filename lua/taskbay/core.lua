@@ -10,7 +10,7 @@ local left_float = false
 
 local function floating(win) return vim.api.nvim_win_get_config(win).relative ~= "" end
 M.floating = floating
-local function tcd(path) vim.api.nvim_cmd({ cmd = "tcd", args = { path }, magic = { file = false } }, {}) end -- a literal path
+local function tcd(path) vim.api.nvim_cmd({ cmd = "tcd", args = { path }, magic = { file = false, bar = false } }, {}) end -- a literal path
 local function notify(message, level) vim.notify(message, level or vim.log.levels.ERROR, { title = "Taskbay" }) end
 M.notify = notify
 -- LazyVim caches the root of each buffer: a new task tab or a moved worktree makes it stale.
@@ -18,8 +18,20 @@ local function forget_roots()
   if _G.LazyVim and type(LazyVim.root) == "table" then LazyVim.root.cache = {} end
 end
 
+-- The buffer named path (literally, without bufnr()'s file-pattern matching), or -1.
+function M.find_buffer(path)
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_get_name(buf) == path then return buf end
+  end
+  return -1
+end
+
 -- Name buf after path (a literal path) without making its old name the alternate file.
 function M.rename_buffer(buf, path)
+  local existing = M.find_buffer(path)
+  if existing >= 0 and existing ~= buf and not vim.api.nvim_buf_is_loaded(existing) then
+    vim.api.nvim_buf_delete(existing, { force = true })
+  end
   vim.api.nvim_buf_call(buf, function() vim.cmd("silent keepalt file " .. vim.fn.fnameescape(path)) end)
 end
 
@@ -126,6 +138,8 @@ local default_keys = {
 }
 
 function M.settings()
+  local user = vim.g.taskbay == nil and {} or vim.g.taskbay
+  assert(type(user) == "table", "vim.g.taskbay must be a table")
   local settings = vim.tbl_extend("force", {
     max_agents = 3,
     remote = "github", -- the issue tracker driver: taskbay/remotes/<remote>.lua
@@ -134,8 +148,13 @@ function M.settings()
     agent = "pi", -- the coding agent driver: taskbay/agents/<agent>.lua
     startup_agent = true, -- at startup in a Git repository, the main tab shows its agent
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
-  }, vim.g.taskbay or {})
+  }, user)
+  assert(type(settings.keys == nil and {} or settings.keys) == "table", "taskbay.keys must be a table")
   settings.keys = vim.tbl_extend("force", default_keys, settings.keys or {})
+  for name in pairs(default_keys) do
+    assert(type(settings.keys[name]) == "string" and settings.keys[name] ~= "",
+      "taskbay.keys." .. name .. " must be a non-empty key string")
+  end
   assert(
     type(settings.max_agents) == "number" and settings.max_agents >= 1 and settings.max_agents % 1 == 0,
     "taskbay.max_agents must be a positive integer"
@@ -146,6 +165,8 @@ function M.settings()
     "taskbay.finish_mode must be 'local', 'pr', or 'ask'"
   )
   assert(type(settings.startup_agent) == "boolean", "taskbay.startup_agent must be a boolean")
+  assert(type(settings.state_dir) == "string" and vim.trim(settings.state_dir) ~= ""
+    and vim.trim(settings.state_dir) ~= "/", "taskbay.state_dir must be a non-empty directory path")
   return settings
 end
 
@@ -179,11 +200,13 @@ function M.key(name)
 end
 
 -- The configured coding agent driver (pi by default).
+---@return taskbay.AgentDriver
 function M.agent()
   local name = M.settings().agent
   assert(type(name) == "string" and name:match("^[%w_]+$"), "Unknown agent: " .. tostring(name))
   local ok, driver = pcall(require, "taskbay.agents." .. name)
-  return assert(ok and driver, "Unknown agent: " .. name)
+  assert(ok and type(driver) == "table", "Unknown agent: " .. name)
+  return driver
 end
 
 function M.clean(text) return (tostring(text or ""):gsub("[%z\1-\31\127]", " ")) end
@@ -367,7 +390,8 @@ end
 -- else root itself (the main checkout, or a worktree of the user's own).
 function M.home(root)
   for _, workspace in pairs(M.workspaces) do
-    if M.inside(root, workspace.path) then return M.main_checkout(workspace.common) or root end
+    local ok, inside = pcall(M.inside, root, workspace.path)
+    if ok and inside then return M.main_checkout(workspace.common) or root end
   end
   return root
 end
@@ -542,7 +566,7 @@ local function write_temporary(path, data)
 end
 
 function M.write(path, data)
-  vim.fn.mkdir(vim.fs.dirname(path), "p", 448)
+  vim.fn.mkdir(vim.fs.dirname(path), "p", "0o700")
   local temporary = write_temporary(path, data)
   local renamed, rename_err = uv.fs_rename(temporary, path)
   if not renamed then
@@ -576,10 +600,12 @@ local function valid_workspace(name, data)
 end
 
 -- A saved record as stored by any version: 0.2.2 and earlier saved the finish time.
+---@return table?
 local function stored(path)
   local ok, data = pcall(M.read_json, path)
-  if ok and type(data) == "table" and type(data.finished) == "number" then data.finished = true end
-  return ok and data or nil
+  if not ok or type(data) ~= "table" then return nil end
+  if type(data.finished) == "number" then data.finished = true end
+  return data
 end
 
 -- What this editor last read from or wrote to each workspace.json. Another editor that ran the agent
@@ -588,7 +614,7 @@ local SESSION_FIELDS = { "session", "session_file", "started", "restarts", "move
 local known = {}
 local function merge_disk(workspace)
   local disk = stored(directory(workspace) .. "/workspace.json")
-  if not valid_workspace(workspace.id, disk) then return end
+  if not disk or not valid_workspace(workspace.id, disk) then return end
   local base = known[workspace.id] or {}
   for _, field in ipairs(SESSION_FIELDS) do
     if workspace[field] == base[field] and disk[field] ~= base[field] then workspace[field] = disk[field] end
@@ -617,7 +643,7 @@ function M.load()
       local path = root .. "/" .. name .. "/workspace.json"
       if uv.fs_stat(path) then
         local data = stored(path)
-        if valid_workspace(name, data) then
+        if data and valid_workspace(name, data) then
           known[name] = vim.deepcopy(data)
           data.title = M.clean(data.title) -- shown as one buffer line
           M.workspaces[name] = data
@@ -719,42 +745,11 @@ local function close_watcher(job)
   end
 end
 
-local preparing, create = {}, nil
+local preparing = {}
 -- Local task identities being prepared: their task file must not be deleted as a pending task.
 local preparing_tasks = {}
-function M.prepare(repo, issue, ref, reuse, base_sha)
-  M.load()
-  tasks.enabled(repo)
-  assert(tasks.valid_id(issue.number), "Invalid issue number")
-  local target = {
-    source = repo.source, host = repo.host, repo = repo.repo, number = issue.number,
-    task_root = repo.task_root or (repo.source == "local" and repo.root or nil),
-    task_file = issue.task_file,
-  }
-  if repo.source == "local" then
-    local current = tasks.get(target)
-    target.task_file = current.task_file
-    issue = vim.tbl_extend("force", issue, current)
-  end
-  local key = repo.source == "local" and tasks.identity(target)
-    or (repo.host .. "/" .. repo.repo .. "\0" .. issue.number)
-  local id = vim.fn.sha256(repo.common .. "\0" .. key):sub(1, 24)
-  -- A second start of the same task while the first still creates its worktree waits for it,
-  -- instead of picking the next free name and leaking a duplicate worktree and branch.
-  wait_until(function() return not preparing[id] end)
-  assert(not preparing[id], tasks.label(target) .. " is still being prepared; try again")
-  if M.workspaces[id] then
-    M.validate(M.workspaces[id])
-    return M.workspaces[id]
-  end
-  preparing[id], preparing_tasks[key] = true, true
-  local ok, result = pcall(create, repo, issue, ref, reuse, base_sha, target, id)
-  preparing[id], preparing_tasks[key] = nil, nil
-  if not ok then error(result, 0) end
-  return result
-end
 
-create = function(repo, issue, ref, reuse, base_sha, target, id)
+local function create(repo, issue, ref, reuse, base_sha, target, id)
   local sha = base_sha or assert(M.base(repo, ref), "Base ref does not resolve to a commit: " .. ref)
   target.title = issue.title
   local path, branch, attached, owned
@@ -814,6 +809,38 @@ create = function(repo, issue, ref, reuse, base_sha, target, id)
   M.save(workspace)
   M.workspaces[id] = workspace
   return workspace
+end
+
+function M.prepare(repo, issue, ref, reuse, base_sha)
+  M.load()
+  tasks.enabled(repo)
+  assert(tasks.valid_id(issue.number), "Invalid issue number")
+  local target = {
+    source = repo.source, host = repo.host, repo = repo.repo, number = issue.number,
+    task_root = repo.task_root or (repo.source == "local" and repo.root or nil),
+    task_file = issue.task_file,
+  }
+  if repo.source == "local" then
+    local current = tasks.get(target)
+    target.task_file = current.task_file
+    issue = vim.tbl_extend("force", issue, current)
+  end
+  local key = repo.source == "local" and tasks.identity(target)
+    or (repo.host .. "/" .. repo.repo .. "\0" .. issue.number)
+  local id = vim.fn.sha256(repo.common .. "\0" .. key):sub(1, 24)
+  -- A second start of the same task while the first still creates its worktree waits for it,
+  -- instead of picking the next free name and leaking a duplicate worktree and branch.
+  wait_until(function() return not preparing[id] end)
+  assert(not preparing[id], tasks.label(target) .. " is still being prepared; try again")
+  if M.workspaces[id] then
+    M.validate(M.workspaces[id])
+    return M.workspaces[id]
+  end
+  preparing[id], preparing_tasks[key] = true, true
+  local ok, result = pcall(create, repo, issue, ref, reuse, base_sha, target, id)
+  preparing[id], preparing_tasks[key] = nil, nil
+  if not ok then error(result, 0) end
+  return result
 end
 
 function M.validate(workspace)
@@ -935,7 +962,7 @@ end
 
 function M.lock(workspace, run)
   local path = directory(workspace) .. "/owner.json"
-  vim.fn.mkdir(directory(workspace), "p", 448)
+  vim.fn.mkdir(directory(workspace), "p", "0o700")
   -- The lock appears with its content in one step: written to a temporary file, then linked into
   -- place. The link fails when owner.json exists, like an exclusive create.
   local function acquire()
@@ -962,8 +989,9 @@ function M.lock(workspace, run)
     assert(acquire(), "Another editor took the workspace during recovery: " .. path)
   end)
   uv.fs_close(guard)
-  assert(uv.fs_unlink(recovery_path))
+  local unlinked, unlink_error = uv.fs_unlink(recovery_path)
   assert(recovered, recover_error)
+  assert(unlinked, unlink_error)
 end
 
 function M.unlock(workspace)
@@ -1248,7 +1276,7 @@ end
 -- its input line rather than in Terminal-Normal mode. Closing a float (the panel, a picker)
 -- returns to the mode the agent had. Scheduled, so code that only passes through the window leaves
 -- no insert mode behind; a mode change meanwhile (Ctrl-\ Ctrl-n typed ahead) still wins.
-function M.attach_input(buf, alive)
+function M.attach_input(buf, is_alive)
   local group = M.buffer_group("taskbay_input_", buf)
   local changes = 0
   vim.api.nvim_create_autocmd({ "TermEnter", "TermLeave" }, {
@@ -1265,7 +1293,7 @@ function M.attach_input(buf, alive)
       if left_float or floating(win) then return end
       local before = changes
       vim.schedule(function()
-        if vim.api.nvim_get_current_win() == win and vim.api.nvim_win_get_buf(win) == buf and alive()
+        if vim.api.nvim_get_current_win() == win and vim.api.nvim_win_get_buf(win) == buf and is_alive()
           and changes == before and vim.fn.mode() == "n" then
           vim.cmd.startinsert()
         end
@@ -1403,9 +1431,9 @@ function M.start(workspace, issue)
   end)
   if not started or job.channel <= 0 then fail(start_error or ("Could not start " .. agent.title)) end
   adopt_terminal_windows(previous, job)
-  local pid = vim.fn.jobpid(job.channel)
+  local ok_pid, pid = pcall(vim.fn.jobpid, job.channel)
   M.write(directory(workspace) .. "/owner.json",
-    vim.json.encode({ token = token, run = run, pid = vim.fn.getpid(), job_pid = pid }))
+    vim.json.encode({ token = token, run = run, pid = vim.fn.getpid(), job_pid = ok_pid and pid or nil }))
   workspace.started = true
   M.save(workspace)
   vim.defer_fn(function()
@@ -1548,7 +1576,7 @@ local function finish_local(workspace, primary, primary_label)
       .. (destination_branch ~= "" and destination_branch or "detached HEAD") .. ". Review and finish again")
   -- Git itself refuses a merge that would overwrite uncommitted changes in the primary checkout.
   local before = vim.trim(git(primary.path, "rev-parse", "HEAD"))
-  local ok, err = pcall(git_long, primary.path, "merge", "--no-edit", workspace.branch)
+  local ok, err = pcall(git_long, primary.path, "merge", "--no-edit", "--", workspace.branch)
   if not ok then
     error("Merge failed: " .. tostring(err)
       .. "\nResolve in " .. primary.path .. " or back out with: git merge --abort", 0)
@@ -1595,14 +1623,15 @@ local function finish_pr(workspace, primary, remote, repo)
   end
   local open_existing = existing and existing.state == "open"
   if not open_existing then
-    local ahead = tonumber(vim.trim(git(workspace.path, "rev-list", "--count", primary.branch .. ".." .. workspace.branch))) or 0
+    local ahead = tonumber(vim.trim(git(workspace.path, "rev-list", "--count", "--end-of-options",
+      primary.branch .. ".." .. workspace.branch, "--"))) or 0
     assert(ahead > 0,
       "No commits on " .. workspace.branch .. " ahead of " .. primary.branch .. "; nothing to open a PR for")
   end
   local remote_name = push_remote(workspace, primary)
   local push_ref = (open_existing and existing.head and existing.head ~= "" and existing.head ~= workspace.branch)
     and (workspace.branch .. ":" .. existing.head) or workspace.branch
-  local ok_push, push_err = pcall(git_long, workspace.path, "push", "-u", remote_name, push_ref)
+  local ok_push, push_err = pcall(git_long, workspace.path, "push", "-u", "--", remote_name, push_ref)
   if not ok_push then
     error(("Push failed for %s (%s): %s\nPull or rebase in %s, then finish again")
       :format(workspace.branch, remote_name, tostring(push_err), workspace.path), 0)
@@ -1700,8 +1729,9 @@ function M.sync_prs(repo)
   if not remote.pr_status then return { merged = 0, closed = 0 } end
   local merged, closed = 0, 0
   for _, workspace in pairs(M.workspaces) do
-    if type(workspace.pr) == "table" and workspace.pr.state == "open" and type(workspace.pr.number) == "number"
-      and M.inside(workspace.task_root or workspace.path, repo.root) then
+    local ok_in, in_repo = pcall(M.inside, workspace.task_root or workspace.path, repo.root)
+    if ok_in and in_repo and type(workspace.pr) == "table" and workspace.pr.state == "open"
+      and type(workspace.pr.number) == "number" then
       local ok, pr = pcall(remote.pr_status, repo, workspace.pr.number)
       if ok and pr then
         if pr.state == "merged" then
@@ -1756,10 +1786,12 @@ local function collect_task_buffers(target)
   local target_id = tasks.identity(target)
   local owned = {}
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    local is_task = ok_task and vim.api.nvim_buf_is_loaded(buf) and vim.api.nvim_buf_get_name(buf) == task_path
-    local is_fields = vim.api.nvim_buf_is_loaded(buf) and vim.b[buf].taskbay_fields_for == target_id
+    local buf_loaded = vim.api.nvim_buf_is_loaded(buf)
+    local is_task = ok_task and vim.api.nvim_buf_get_name(buf) == task_path
+    local is_fields = buf_loaded and vim.b[buf].taskbay_fields_for == target_id
     if is_task or is_fields then
-      assert(not vim.bo[buf].modified, "Save or discard modified task buffers before deleting " .. tasks.label(target))
+      assert(not (buf_loaded and vim.bo[buf].modified),
+        "Save or discard modified task buffers before deleting " .. tasks.label(target))
       owned[#owned + 1] = buf
     end
   end
@@ -1789,12 +1821,10 @@ function M.delete(workspace)
   local missing_worktree = not uv.fs_stat(workspace.path)
   -- Every check runs before anything changes, so a refused delete leaves the agent running.
   local owned_bufs = collect_task_buffers(workspace)
-  local worktree_bufs = {}
-  for _, buf in ipairs(file_buffers(workspace.path)) do
-    if vim.api.nvim_buf_is_loaded(buf) then
-      assert(not vim.bo[buf].modified, "Save or discard modified files before deleting " .. tasks.label(workspace))
-      worktree_bufs[#worktree_bufs + 1] = buf
-    end
+  local worktree_bufs = file_buffers(workspace.path)
+  for _, buf in ipairs(worktree_bufs) do
+    assert(not (vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified),
+      "Save or discard modified files before deleting " .. tasks.label(workspace))
   end
   local doomed = tabs_of(workspace)
   for _, tab in ipairs(doomed) do
@@ -2001,15 +2031,17 @@ end
 local function move_session(workspace, old_path)
   local file = workspace.session_file
   if not file or not uv.fs_stat(file) then return end
-  local lines = vim.fn.readfile(file, "b")
-  local ok, header = pcall(vim.json.decode, lines[1] or "")
-  if not ok or type(header) ~= "table" or header.type ~= "session" or type(header.cwd) ~= "string"
-    or M.real(header.cwd) ~= old_path then
-    return
-  end
+  local handle = assert(io.open(file, "rb"))
+  local raw = handle:read("*a")
+  handle:close()
+  local newline = raw:find("\n", 1, true)
+  local first = newline and raw:sub(1, newline - 1) or raw
+  local ok, header = pcall(vim.json.decode, first)
+  if not ok or type(header) ~= "table" or header.type ~= "session" or type(header.cwd) ~= "string" then return end
+  local ok_cwd, current_cwd = pcall(M.real, header.cwd)
+  if not ok_cwd or current_cwd ~= old_path then return end
   header.cwd = workspace.path
-  lines[1] = vim.json.encode(header)
-  M.write(file, table.concat(lines, "\n"))
+  M.write(file, vim.json.encode(header) .. (newline and raw:sub(newline) or ""))
 end
 
 -- Keep the worktree directory and branch named after the task ("3-add-a-farewell-function"):
@@ -2165,9 +2197,11 @@ end
 -- One of them at a time per workspace: a start while a delete stops the old agent would run in a
 -- removed worktree, and a finish would commit and merge under a restarted agent. Nested calls
 -- (restart starting the agent) run in the same coroutine and are allowed.
-for _, name in ipairs({ "start", "restart", "finish", "delete" }) do
-  local action = M[name]
-  M[name] = function(workspace, ...)
+for _, entry in ipairs({
+  { "start", M.start }, { "restart", M.restart }, { "finish", M.finish }, { "delete", M.delete },
+}) do
+  local name, action = entry[1], entry[2]
+  rawset(M, name, function(workspace, ...)
     local thread = coroutine.running()
     if workspace.busy and workspace.busy.thread ~= thread then
       error(tasks.label(workspace) .. " is busy (" .. workspace.busy.name .. "); try again once it is done", 0)
@@ -2178,7 +2212,7 @@ for _, name in ipairs({ "start", "restart", "finish", "delete" }) do
     if outer then workspace.busy, workspace.stop_pending = nil, nil end
     if not result[1] then error(result[2], 0) end
     return unpack(result, 2, table.maxn(result))
-  end
+  end)
 end
 
 function M.setup()

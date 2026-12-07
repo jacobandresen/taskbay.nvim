@@ -14,6 +14,16 @@
 --   session_matches(file, workspace) -> bool
 --                                  a saved session belongs to the workspace
 --   terminal() -> argv             a standalone agent outside any task
+---@class taskbay.AgentSpec
+---@field session string
+---@field session_file? string
+---@field name string
+---@field prompt_file? string
+
+---@class taskbay.AgentDriver
+---@field title string
+---@field dir? string
+---@field delegation? string
 local M = { title = "Pi" }
 local function core() return require("taskbay.core") end
 
@@ -32,7 +42,7 @@ local RESERVED = {
 -- settings.pi: cmd (default "pi"), args (extra arguments, e.g. a theme or --thinking), provider, model.
 local function options()
   local opts = vim.tbl_extend("force", { cmd = "pi", args = {} }, core().settings().pi or {})
-  assert(type(opts.cmd) == "string" and opts.cmd ~= "", "taskbay pi.cmd must be a command name or path")
+  assert(type(opts.cmd) == "string" and vim.trim(opts.cmd) ~= "", "taskbay pi.cmd must be a command name or path")
   assert(vim.islist(opts.args) and vim.iter(opts.args):all(function(a) return type(a) == "string" end),
     "taskbay pi.args must be a list of strings, e.g. { \"--thinking\", \"high\" }")
   for _, arg in ipairs(opts.args) do
@@ -40,7 +50,8 @@ local function options()
     assert(not RESERVED[flag], "taskbay pi.args must not contain " .. flag .. ": Taskbay sets each run's session and prompt")
   end
   for _, key in ipairs({ "provider", "model" }) do
-    assert(opts[key] == nil or (type(opts[key]) == "string" and opts[key] ~= ""), "taskbay pi." .. key .. " must be a string")
+    assert(opts[key] == nil or (type(opts[key]) == "string" and vim.trim(opts[key]) ~= ""
+      and not vim.startswith(opts[key], "-")), "taskbay pi." .. key .. " must be a non-flag string")
   end
   assert(not opts.provider or opts.model, "taskbay pi.provider needs pi.model (pi only uses --provider with --model)")
   return opts
@@ -70,9 +81,12 @@ end
 function M.env(status_file, run) return { NVIM_PI_STATUS = status_file, NVIM_PI_RUN = run } end
 
 function M.session_matches(file, workspace)
-  local ok, header = pcall(vim.json.decode, vim.fn.readfile(file, "", 1)[1] or "")
-  return ok and type(header) == "table" and header.type == "session" and type(header.cwd) == "string"
-    and core().real(header.cwd) == workspace.path and header.id == workspace.session
+  local ok, matches = pcall(function()
+    local header = vim.json.decode(vim.fn.readfile(file, "", 1)[1] or "")
+    return type(header) == "table" and header.type == "session" and type(header.cwd) == "string"
+      and core().real(header.cwd) == workspace.path and header.id == workspace.session
+  end)
+  return ok and matches or false
 end
 
 function M.terminal() return (base()) end

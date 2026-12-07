@@ -7,7 +7,7 @@ local ui = require("taskbay.ui")
 local uv = vim.uv
 local temp = T.temp
 local messages = T.messages
-_G.LazyVim = { root = setmetatable({ detectors = {}, cache = {} }, { __call = function() return temp .. "/repo" end }) }
+T.root(temp .. "/repo")
 local function cmd(args, cwd) return T.sh(args, cwd or temp .. "/repo") end
 local function git(...) return T.git(temp .. "/repo", ...) end
 local function write(path, lines) vim.fn.writefile(lines, path) end
@@ -90,15 +90,15 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   await(function() core.refresh(a) end)
   assert(a.files == 3, "Count a renamed file once")
   local done_refreshing, real_run = false, core.run
-  core.run = function(argv, cwd, ...)
+  rawset(core, "run", function(argv, cwd, ...)
     if not vim.tbl_contains(argv, "status") then return real_run(argv, cwd, ...) end
-    core.run = real_run
+    rawset(core, "run", real_run)
     -- Snapshot the worktree now, but answer later: the agent's write lands in between.
     local stale = vim.system(argv, { cwd = cwd }):wait()
     local thread = coroutine.running()
     vim.defer_fn(function() coroutine.resume(thread, stale) end, 200)
     return coroutine.yield()
-  end
+  end)
   core.task(function() core.refresh(a) done_refreshing = true end)
   write(a.path .. "/late-agent-write.txt", { "written after the first git status started" })
   await(function() core.refresh(a) end)
@@ -121,11 +121,11 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   end)
   assert(not uv.fs_stat(core.directory(a) .. "/owner.json"), "Failed launch must not leak ownership")
   local original_jobstart = vim.fn.jobstart
-  vim.fn.jobstart = function() error("simulated spawn failure") end
+  rawset(vim.fn, "jobstart", function() error("simulated spawn failure") end)
   await(function()
     expect_error(function() core.start(a, { body = "Test" }) end, "simulated spawn failure")
   end)
-  vim.fn.jobstart = original_jobstart
+  rawset(vim.fn, "jobstart", original_jobstart)
   assert(
     core.jobs[a.id].exited and not uv.fs_stat(core.directory(a) .. "/owner.json"),
     "Spawn errors release ownership"
@@ -133,14 +133,14 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   local owner_file = core.directory(a) .. "/owner.json"
   core.write(owner_file, vim.json.encode({ pid = 999999999, token = "abandoned" }))
   local choose = core.choose
-  core.choose = function()
+  rawset(core, "choose", function()
     core.write(owner_file, vim.json.encode({ pid = vim.fn.getpid(), token = "other-editor" }))
     return "Recover abandoned lock"
-  end
+  end)
   await(function()
     expect_error(function() core.lock(a, "test") end, "owner changed during recovery")
   end)
-  core.choose = choose
+  rawset(core, "choose", choose)
   -- choose: a multi-line prompt is titled by its first line and shows the rest above the choices.
   local select, seen = vim.ui.select, {}
   vim.ui.select = function(items, opts, on_choice) seen[#seen + 1] = opts; on_choice(items[2]) end
@@ -231,7 +231,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(
     vim.wait(3000, function()
       local path = core.directory(a) .. "/paste.txt"
-      return uv.fs_stat(path) and table.concat(vim.fn.readfile(path), "\n"):find("first issue unsaved", 1, true)
+      return uv.fs_stat(path) ~= nil and table.concat(vim.fn.readfile(path), "\n"):find("first issue unsaved", 1, true) ~= nil
     end, 10),
     "Bracketed context must reach the correct pi"
   )
@@ -246,7 +246,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(vim.wait(3000, function() return core.jobs[b.id].sequence ~= nil end, 10))
   core.stop(a)
   assert(vim.wait(4000, function() return job.exited end, 10))
-  local child_pid = tonumber(vim.fn.readfile(core.directory(a) .. "/child.pid")[1])
+  local child_pid = math.floor(assert(tonumber(vim.fn.readfile(core.directory(a) .. "/child.pid")[1])))
   local function child_running()
     local fd = uv.fs_open("/proc/" .. child_pid .. "/stat", "r", 0)
     if not fd then return false end
@@ -273,7 +273,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   local c = await(function() return core.prepare(repo, { number = 21, title = "Concurrent one" }, "main") end)
   local d = await(function() return core.prepare(repo, { number = 22, title = "Concurrent two" }, "main") end)
   local run = core.run
-  core.run = function(argv, ...)
+  rawset(core, "run", function(argv, ...)
     if argv[1] == "gh" then
       local thread = coroutine.running()
       vim.defer_fn(
@@ -283,9 +283,9 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
       return coroutine.yield()
     end
     return run(argv, ...)
-  end
-  local settings = vim.g.taskbay
-  vim.g.taskbay = vim.tbl_extend("force", settings, { max_agents = 1 })
+  end)
+  local prev_settings = vim.g.taskbay
+  vim.g.taskbay = vim.tbl_extend("force", prev_settings, { max_agents = 1 })
   local attempts = {}
   for _, workspace in ipairs({ c, d }) do
     core.task(function()
@@ -294,7 +294,8 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
     end)
   end
   assert(vim.wait(5000, function() return vim.tbl_count(attempts) == 2 end, 10), "Concurrent launches did not finish")
-  core.run, vim.g.taskbay = run, settings
+  rawset(core, "run", run)
+  vim.g.taskbay = prev_settings
   assert(attempts[c.id].started ~= attempts[d.id].started, "Concurrent launches must obey the live agent cap")
   for _, workspace in ipairs({ c, d }) do
     core.stop(workspace)
@@ -315,7 +316,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
     _G.Snacks = require("snacks")
     Snacks.setup({ picker = { enabled = true }, notifier = { enabled = false } })
     vim.o.showtabline = 0
-    for _, width in ipairs({ vim.o.columns }) do
+    do
       require("taskbay.review").review(a)
       assert(
         vim.wait(5000, function()
@@ -383,30 +384,33 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
     p.opts.actions.issue_scope(p)
     assert(vim.wait(5000, function()
       local q = Snacks.picker.get()[1]
-      return (q and q.opts.title:find("changes since base", 1, true)) or messages[#messages]:find("No changes since base", 1, true)
+      return (q ~= nil and q.opts.title:find("changes since base", 1, true) ~= nil)
+        or messages[#messages]:find("No changes since base", 1, true) ~= nil
     end, 10), "The scope key switches to the recorded base")
     for _, q in ipairs(Snacks.picker.get()) do q:close() end
     -- From a root below the repository's top (a monorepo package), changes are still named from the top.
     vim.fn.mkdir(temp .. "/repo/pkg", "p")
     local root_fn = core.root
-    core.root = function() return temp .. "/repo/pkg" end
+    rawset(core, "root", function() return temp .. "/repo/pkg" end)
     require("taskbay.review").review(nil)
-    core.root = root_fn
+    rawset(core, "root", root_fn)
     p = next_picker("working changes")
     assert(p.opts.cwd == core.real(temp .. "/repo"), "The repository-wide picker works from its top: " .. p.opts.cwd)
     p.opts.actions.issue_scope(p)
     assert(messages[#messages]:find("requires a task workspace", 1, true))
     local files = core.files
-    core.files = function() return {} end
+    rawset(core, "files", function() return {} end)
     require("taskbay.review").review(a)
-    assert(vim.wait(3000, function() return messages[#messages]:find("No changes in " .. require("taskbay.store").label(a) .. " yet", 1, true) end, 10))
-    core.files = function(_, s)
+    assert(vim.wait(3000, function()
+      return messages[#messages]:find("No changes in " .. require("taskbay.store").label(a) .. " yet", 1, true) ~= nil
+    end, 10))
+    rawset(core, "files", function(_, s)
       return s == "issue" and { { file = "committed.txt", cwd = a.path, text = "M [issue] committed.txt" } } or {}
-    end
+    end)
     require("taskbay.review").review(a)
     p = next_picker("changes since base (1)")
     p:close()
-    core.files = files
+    rawset(core, "files", files)
   end
   ui.dashboard()
   local panel = vim.api.nvim_get_current_win()
@@ -428,14 +432,14 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   await(function() core.start(lws) end)
   assert(vim.wait(5000, function() return core.jobs[lws.id] and core.jobs[lws.id].sequence ~= nil end, 10),
     "Stub pi did not report ready before finish")
-  local real_finish_choose, ok_finish, err_finish = core.choose
+  local real_finish_choose, ok_finish, err_finish = core.choose, nil, nil
   await(function()
-    core.choose = function(items, prompt)
+    rawset(core, "choose", function(_, prompt)
       ok_finish = prompt
       return "Stop the agent, commit and merge"
-    end
+    end)
     ok_finish, err_finish = pcall(core.finish, lws)
-    core.choose = real_finish_choose
+    rawset(core, "choose", real_finish_choose)
   end)
   assert(ok_finish, err_finish)
   assert(core.jobs[lws.id] and core.jobs[lws.id].exited, "Finishing must stop the running pi")
@@ -445,9 +449,9 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
 
   -- Finishing again repeats the merge; nothing is lost, the state stays finished.
   await(function()
-    core.choose = function() return "Commit and merge" end
+    rawset(core, "choose", function() return "Commit and merge" end)
     ok_finish, err_finish = pcall(core.finish, lws)
-    core.choose = real_finish_choose
+    rawset(core, "choose", real_finish_choose)
   end)
   assert(ok_finish, err_finish)
   assert(lws.finished and core.status(lws) == "finished", "A repeated finish stays finished")
@@ -483,12 +487,12 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
     "Stub pi did not report ready before delete")
   local job2 = core.jobs[lws2.id]
   local saves, real_save = 0, core.save
-  core.save = function(...) saves = saves + 1; return real_save(...) end
+  rawset(core, "save", function(...) saves = saves + 1; return real_save(...) end)
   assert(core.accept_status(lws2, job2, {
     version = 1, run = job2.run, sequence = job2.sequence + 1, activity = "working",
     cwd = lws2.path, session = lws2.session, session_file = lws2.session_file,
   }))
-  core.save = real_save
+  rawset(core, "save", real_save)
   assert(saves == 0, "Unchanged session metadata must not rewrite workspace.json on every status event")
   local term_buf2 = job2.buf
   await(function() core.delete(lws2) end)
@@ -565,9 +569,23 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   local bare = { root = temp .. "/bare", common = temp .. "/bare/.git", source = "local", repo = "bare", host = "local" }
   local launch_msg = #messages
   ui.launch(bare, { number = 1, title = "No commits" })
-  assert(vim.wait(5000, function() return #messages > launch_msg and tostring(messages[#messages]):find("no commits yet", 1, true)
-    end, 10), "An unborn repository gets the commit-first explanation: " .. table.concat(messages, "\n"))
+  assert(vim.wait(5000, function()
+    return #messages > launch_msg and tostring(messages[#messages]):find("no commits yet", 1, true) ~= nil
+  end, 10), "An unborn repository gets the commit-first explanation: " .. table.concat(messages, "\n"))
   vim.fn.delete(temp .. "/bare", "rf")
+
+  -- Non-limit startup failures during ui.launch surface directly instead of claiming no slot is free.
+  local saved_pi = vim.g.taskbay.pi
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay, { pi = { cmd = temp .. "/missing-pi" } })
+  local missing_pi_task = tasks.create(lrepo, "Missing agent binary")
+  launch_msg = #messages
+  ui.launch(lrepo, missing_pi_task)
+  assert(vim.wait(5000, function()
+    return #messages > launch_msg and tostring(messages[#messages]):find("pi is not installed", 1, true) ~= nil
+  end, 10), "ui.launch must report startup failures: " .. table.concat(messages, "\n"))
+  local failed_ws = core.workspaces_of(missing_pi_task)[1]
+  if failed_ws then await(function() core.delete(failed_ws) end) end
+  vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay, { pi = saved_pi })
 
   -- Toggling the GitHub integration flips the setting and tells the user.
   local before = core.settings().remote_enabled
@@ -644,11 +662,11 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   local dead_pid = vim.fn.jobpid(dead)
   vim.fn.jobwait({ dead })
   core.write(core.directory(a) .. "/owner.json", vim.json.encode({ pid = dead_pid, token = "gone" }))
-  local choose = core.choose
-  core.choose = function() return "Recover abandoned lock" end
+  local prev_choose = core.choose
+  rawset(core, "choose", function() return "Recover abandoned lock" end)
   core.lock(a, "recovered")
   core.unlock(a)
-  core.choose = choose
+  rawset(core, "choose", prev_choose)
 
   -- A started task without a saved session never silently starts a new conversation.
   local session_file = a.session_file
@@ -657,17 +675,18 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   a.session_file = session_file
   -- Losing the last slot while recovering ownership keeps the workspace for later.
   local lock, live = core.lock, core.live
-  core.lock = function(...)
+  rawset(core, "lock", function(...)
     lock(...)
-    core.live = function() return core.settings().max_agents end
-  end
+    rawset(core, "live", function() return core.settings().max_agents end)
+  end)
   fails(function() core.start(a) end, "during ownership recovery")
-  core.lock, core.live = lock, live
+  rawset(core, "lock", lock)
+  rawset(core, "live", live)
   local new_fs_event = vim.uv.new_fs_event
-  vim.uv.new_fs_event = function()
+  rawset(vim.uv, "new_fs_event", function()
     return { start = function() return nil, "boom" end, stop = function() end, close = function() end,
       is_closing = function() return false end }
-  end
+  end)
   -- A watcher that cannot start (inotify limits) falls back to polling the status file.
   await(function() core.start(a) end)
   local polled = core.jobs[a.id]
@@ -676,42 +695,48 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(vim.wait(5000, function() return polled.exited end, 10))
   -- Watcher errors, unreadable status files and a silent pi are reported.
   local on_event, on_timeout
-  vim.uv.new_fs_event = function()
-    local watcher = new_fs_event()
+  rawset(vim.uv, "new_fs_event", function()
+    local watcher = assert(new_fs_event())
     return setmetatable({ start = function(_, path, flags, callback)
       on_event = callback
       return watcher:start(path, flags, callback)
-    end }, { __index = function(_, key) return function(_, ...) return watcher[key](watcher, ...) end end })
-  end
+    end }, { __index = function(_, key)
+      ---@type fun(self: any, ...: any): ...any
+      local method = watcher[key]
+      return function(_, ...) return method(watcher, ...) end
+    end })
+  end)
   local defer_fn = vim.defer_fn
-  vim.defer_fn = function(fn, ms)
+  rawset(vim, "defer_fn", function(fn, ms)
     if ms == 5000 then on_timeout = fn else return defer_fn(fn, ms) end
-  end
+  end)
   await(function() core.start(a) end)
-  vim.uv.new_fs_event, vim.defer_fn = new_fs_event, defer_fn
-  local job = core.jobs[a.id]
-  on_event("boom")
+  rawset(vim.uv, "new_fs_event", new_fs_event)
+  rawset(vim, "defer_fn", defer_fn)
+  local watched_job = core.jobs[a.id]
+  assert(on_event)("boom")
   assert(last("Agent status watcher: boom"))
   -- The stub writes its own (valid) status first; a slow start must not overwrite the broken file below.
-  assert(vim.wait(10000, function() return job.sequence ~= nil end, 10), "The stub reports its status")
-  write(core.directory(a) .. "/" .. job.run .. ".json", { "{" })
-  on_event(nil, job.run .. ".json")
+  assert(vim.wait(10000, function() return watched_job.sequence ~= nil end, 10), "The stub reports its status")
+  write(core.directory(a) .. "/" .. watched_job.run .. ".json", { "{" })
+  assert(on_event)(nil, watched_job.run .. ".json")
   assert(last("Cannot read agent status"))
-  job.sequence = nil
-  on_timeout()
-  assert(job.activity == "unknown" and last("lifecycle reporting is unavailable"))
+  watched_job.sequence = nil
+  assert(on_timeout)()
+  assert(watched_job.activity == "unknown" and last("lifecycle reporting is unavailable"))
   -- Cancelling a restart keeps the running conversation.
-  core.choose = function() return "Cancel" end
+  rawset(core, "choose", function() return "Cancel" end)
   await(function() core.restart(a) end)
-  assert(core.jobs[a.id] == job and not job.exited, "A cancelled restart changes nothing")
+  assert(core.jobs[a.id] == watched_job and not watched_job.exited, "A cancelled restart changes nothing")
   -- Once quitting, no agent starts.
   core.quitting = true
   expect_error(function() await(function() core.start(a) end) end, "Taskbay is quitting")
   core.quitting = false
-  core.choose = choose
+  rawset(core, "choose", prev_choose)
   -- Quitting stops live agents and closes their watchers.
   vim.api.nvim_exec_autocmds("VimLeavePre", { group = "taskbay" })
-  assert(vim.wait(4000, function() return job.exited end, 10) and job.watcher:is_closing(), "Quit stops pi and its watcher")
+  assert(vim.wait(4000, function() return watched_job.exited end, 10) and watched_job.watcher:is_closing(),
+    "Quit stops pi and its watcher")
 
   -- Finish reports merge conflicts; delete refuses unsaved task edits.
   local conflict = tasks.create(lrepo, "Conflicting work")
@@ -720,7 +745,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   write(lrepo.root .. "/conflict.txt", { "main" })
   cmd({ "git", "add", "conflict.txt" }, lrepo.root)
   cmd({ "git", "commit", "-m", "Conflict" }, lrepo.root)
-  core.choose = function() return "Commit and merge" end
+  rawset(core, "choose", function() return "Commit and merge" end)
   fails(function() core.finish(cws) end, "Merge failed")
   cmd({ "git", "merge", "--abort" }, lrepo.root)
   vim.cmd.tabnew() -- away from the pinned agent window
@@ -728,14 +753,14 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   vim.api.nvim_buf_set_lines(0, -1, -1, false, { "unsaved" })
   fails(function() core.delete(cws) end, "Save or discard modified task buffers")
   vim.bo.modified = false
-  core.choose = choose
+  rawset(core, "choose", prev_choose)
 
   -- Refresh reports Git failures once, skips no-op changed() broadcasts, and clears the file count on failure.
   await(function() core.refresh(a) end)
   local changed_calls, orig_changed = 0, core.changed
-  core.changed = function() changed_calls = changed_calls + 1; orig_changed() end
+  rawset(core, "changed", function() changed_calls = changed_calls + 1; orig_changed() end)
   await(function() core.refresh(a) end)
-  core.changed = orig_changed
+  rawset(core, "changed", orig_changed)
   assert(changed_calls == 0, "Unchanged refresh must not broadcast redundant TaskbayChanged")
   vim.fn.mkdir(temp .. "/not-git", "p")
   local broken = vim.tbl_extend("force", a, { id = "broken", path = temp .. "/not-git" })
@@ -766,9 +791,9 @@ T.case("concurrent prepares share one worktree; a refresh whose Git cannot spawn
   assert(worktrees == 1, "A second concurrent prepare must not create another worktree")
 
   local run = core.run
-  core.run = function() error("ENOENT: no such file or directory (cwd)", 0) end
+  rawset(core, "run", function() error("ENOENT: no such file or directory (cwd)", 0) end)
   await(function() core.refresh(first) end)
-  core.run = run
+  rawset(core, "run", run)
   assert(not first.refreshing and first.files == nil, "A failed spawn must not leave the refresh running")
   write(first.path .. "/new.txt", { "change" })
   await(function() core.refresh(first) end)
@@ -791,10 +816,10 @@ T.case("failed writes leave no temporary files; renames work without hard links"
     return count
   end
   local fs_write = vim.uv.fs_write
-  vim.uv.fs_write = function() return 0 end
+  rawset(vim.uv, "fs_write", function() return 0 end)
   local ok, err = pcall(core.write, target, "data")
-  vim.uv.fs_write = fs_write
-  assert(not ok and err:find("incomplete write", 1, true), tostring(err))
+  rawset(vim.uv, "fs_write", fs_write)
+  assert(not ok and tostring(err):find("incomplete write", 1, true), tostring(err))
   vim.fn.mkdir(target .. "/occupied", "p")
   assert(not pcall(core.write, target, "data"), "Renaming onto a non-empty directory fails")
   assert(leftovers() == 0, "Failed writes must remove their temporary file")
@@ -805,9 +830,9 @@ T.case("failed writes leave no temporary files; renames work without hard links"
   local path = tasks.file(task)
   vim.fn.writefile({ "# Unlinked", "", "Body" }, path)
   local fs_link = vim.uv.fs_link
-  vim.uv.fs_link = function() return nil, "ENOTSUP: operation not supported", "ENOTSUP" end
+  rawset(vim.uv, "fs_link", function() return nil, "ENOTSUP: operation not supported", "ENOTSUP" end)
   local name = tasks.rename(task)
-  vim.uv.fs_link = fs_link
+  rawset(vim.uv, "fs_link", fs_link)
   assert(name:find("unlinked", 1, true) and not vim.uv.fs_stat(path), name)
 end)
 

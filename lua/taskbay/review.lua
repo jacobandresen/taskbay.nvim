@@ -99,7 +99,7 @@ function M.review(workspace, scope)
         if workspace then core.open(workspace) end
         core.code_window()
         -- magic.file = false: the name is taken literally (no backtick shell commands, no %, # or $VAR).
-        vim.api.nvim_cmd({ cmd = "edit", args = { path .. "/" .. item.file }, magic = { file = false } }, {})
+        vim.api.nvim_cmd({ cmd = "edit", args = { path .. "/" .. item.file }, magic = { file = false, bar = false } }, {})
       end,
       actions = {
         issue_scope = function(picker)

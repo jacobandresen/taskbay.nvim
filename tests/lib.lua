@@ -19,7 +19,7 @@ vim.g.taskbay = vim.tbl_extend("force", {
   startup_agent = false,
   pi = { cmd = plugin .. "/tests/fixtures/pi_stub.py" },
 }, opts.settings or {})
-vim.notify = function(message) T.messages[#T.messages + 1] = tostring(message) end
+rawset(vim, "notify", function(message) T.messages[#T.messages + 1] = tostring(message) end)
 
 local core = require("taskbay.core")
 local failures, processes, script = {}, {}, nil
@@ -74,7 +74,7 @@ end
 
 -- Run fn in core.task, wait for it, and return its value or raise its error.
 function T.await(fn, timeout)
-  local done, result, failure = false
+  local done, result, failure = false, nil, nil
   core.task(function()
     local ok, value = pcall(fn)
     if ok then result = value else failure = value end
@@ -123,7 +123,7 @@ function T.sleep(ms) vim.wait(ms or 50, function() return false end) end
 -- the dialog is open and may yield.
 function T.choose(steps)
   script = { steps = steps, next = 1 }
-  core.choose = function(choices, message)
+  rawset(core, "choose", function(choices, message)
     local step = script.steps[script.next]
     assert(step, "Unexpected dialog: " .. tostring(message))
     script.next = script.next + 1
@@ -133,12 +133,25 @@ function T.choose(steps)
     assert(vim.tbl_contains(choices, step.answer),
       "Dialog has no choice " .. vim.inspect(step.answer) .. ": " .. vim.inspect(choices))
     return step.answer
-  end
+  end)
 end
 
 -- Settings, agents and state ----------------------------------------------------------------
 
 function T.configure(options) vim.g.taskbay = vim.tbl_extend("force", vim.g.taskbay, options) end
+
+-- Stub LazyVim.root to return target (a path or function(self)), keeping detectors and cache tables.
+function T.root(target)
+  local resolve = type(target) == "function" and target or function() return target end
+  rawset(_G, "LazyVim", { root = setmetatable({ detectors = {}, cache = {} }, { __call = resolve }) })
+end
+
+-- Replace tbl[key] with value for a test stub and return a restore function.
+function T.stub(tbl, key, value)
+  local previous = tbl[key]
+  rawset(tbl, key, value)
+  return function() rawset(tbl, key, previous) end
+end
 
 local function sleeper(seconds)
   local channel = vim.fn.jobstart({ "sleep", tostring(seconds or 30) })

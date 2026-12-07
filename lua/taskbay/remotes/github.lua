@@ -28,7 +28,11 @@ local function core() return require("taskbay.core") end
 local function tasks() return require("taskbay.store") end
 
 -- gh prints JSON null for missing values; decode those as nil, not vim.NIL.
-local function decode(text) return vim.json.decode(text, { luanil = { object = true, array = true } }) end
+local function decode(text)
+  local ok, data = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
+  assert(ok and type(data) == "table", "Unexpected JSON output from gh")
+  return data
+end
 local function slug(target) return target.host .. "/" .. target.repo end
 local function names(list, key)
   return type(list) == "table" and vim.tbl_map(function(entry) return entry[key] end, list) or {}
@@ -38,6 +42,7 @@ local function text(value) return type(value) == "string" and value or nil end
 local function field(value, key) return type(value) == "table" and text(value[key]) or nil end
 
 function M.normalise(raw)
+  assert(type(raw) == "table" and (raw.number == nil or tasks().valid_id(raw.number)), "Unexpected issue data from gh")
   return {
     -- Issues written in a browser can have CRLF line endings; tasks use \n.
     number = raw.number,
@@ -60,7 +65,9 @@ end
 function M.repository(root)
   local repo = tasks().checkout(root)
   local info = decode(core().run({ "gh", "repo", "view", "--json", "nameWithOwner,url" }, root).stdout)
-  repo.repo, repo.host = info.nameWithOwner, info.url:match("^https?://([^/]+)")
+  local host = text(info.url) and info.url:match("^https?://([^/]+)")
+  assert(text(info.nameWithOwner) and host, "Unexpected repository details from gh")
+  repo.repo, repo.host = info.nameWithOwner, host
   return repo
 end
 
@@ -72,7 +79,11 @@ function M.list(repo, query, limit, opts)
   if opts.assignee then vim.list_extend(argv, { "--assignee", opts.assignee }) end
   if query and query ~= "" then vim.list_extend(argv, { "--search", query }) end
   -- A full listing (sync) fetches up to 1000 issues with bodies: it gets the long timeout.
-  return vim.tbl_map(M.normalise, decode(core().run(argv, repo.root, false, nil, opts.full and core().long or nil).stdout))
+  return vim.tbl_map(function(raw)
+    local issue = M.normalise(raw)
+    assert(issue.number, "Unexpected issue data from gh")
+    return issue
+  end, decode(core().run(argv, repo.root, false, nil, opts.full and core().long or nil).stdout))
 end
 
 function M.get(target)
@@ -115,6 +126,7 @@ function M.create(repo, title, body)
 end
 
 local function normalise_pr(raw)
+  assert(type(raw) == "table" and tasks().valid_id(raw.number), "Unexpected PR data from gh")
   return {
     number = raw.number,
     url = text(raw.url),
@@ -127,12 +139,11 @@ end
 -- skip those, or finishing would adopt someone else's PR and push to a branch it does not use.
 function M.find_pr(repo, head)
   local result = core().run({
-    "gh", "pr", "list", "--repo", slug(repo), "--head", head, "--state", "all",
+    "gh", "pr", "list", "--repo", slug(repo), "--head", head, "--state", "open",
     "--limit", "20", "--json", "number,url,state,headRefName,isCrossRepository",
   }, repo.root, false, nil, core().long)
-  local list = decode(result.stdout)
-  for _, raw in ipairs(type(list) == "table" and list or {}) do
-    if raw.isCrossRepository ~= true then return normalise_pr(raw) end
+  for _, raw in ipairs(decode(result.stdout)) do
+    if type(raw) == "table" and raw.isCrossRepository ~= true then return normalise_pr(raw) end
   end
 end
 

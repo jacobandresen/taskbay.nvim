@@ -3,7 +3,7 @@
 -- only the main branch's files (no worktree leakage, no duplicate rows), renames move explorers
 -- with their worktree, and merges refresh the main explorer.
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-81" })
-local core, tasks = require("taskbay.core"), require("taskbay.store")
+local core = require("taskbay.core")
 T.snacks(true)
 
 local repository = T.create_repository("repo", {
@@ -16,12 +16,10 @@ vim.cmd.cd(vim.fn.fnameescape(root))
 vim.cmd.edit(vim.fn.fnameescape(root .. "/README.md"))
 
 -- Set up LazyVim stub before core.setup() so taskbay registers its root detector.
-_G.LazyVim = { root = setmetatable({ detectors = {}, cache = {} }, {
-  __call = function(self)
-    local found = self.detectors.taskbay()
-    return found[1] or vim.fs.root(0, ".git") or vim.fn.getcwd()
-  end,
-}) }
+T.root(function(self)
+  local found = self.detectors.taskbay()
+  return found[1] or vim.fs.root(0, ".git") or vim.fn.getcwd()
+end)
 core.setup()
 
 local function prepare(title) return (T.prepare(repository, title)) end

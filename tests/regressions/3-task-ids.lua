@@ -5,7 +5,7 @@ local tasks = require("taskbay.store")
 -- List directories in ascending name order, like many file systems do: "1000-b.md" comes before
 -- "999-a.md", so the last entry is not the highest ID.
 local dir = vim.fs.dir
-vim.fs.dir = function(path, opts)
+rawset(vim.fs, "dir", function(path, opts)
   local entries = {}
   for name, kind in dir(path, opts) do entries[#entries + 1] = { name, kind } end
   table.sort(entries, function(a, b) return a[1] < b[1] end)
@@ -14,7 +14,7 @@ vim.fs.dir = function(path, opts)
     index = index + 1
     if entries[index] then return entries[index][1], entries[index][2] end
   end
-end
+end)
 
 for _, case in ipairs({ { "unpadded", 11 }, { "unordered", 1001 } }) do
   T.case(case[1] .. " IDs", function()

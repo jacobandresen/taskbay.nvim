@@ -158,9 +158,9 @@ T.case("a continue that starts no turn does not leave the task working", functio
   assert(vim.wait(5000, function() return job.activity == "idle" end, 10))
   local later
   local defer_fn = vim.defer_fn
-  vim.defer_fn = function(fn, ms) if ms == 10000 then later = fn else return defer_fn(fn, ms) end end
+  rawset(vim, "defer_fn", function(fn, ms) if ms == 10000 then later = fn else return defer_fn(fn, ms) end end)
   T.await(function() core.continue(workspace) end)
-  vim.defer_fn = defer_fn
+  rawset(vim, "defer_fn", defer_fn)
   assert(job.activity == "working" and later, "Working until the agent reports")
   later()
   assert(job.activity == "idle", "No snapshot followed: idle again, so c works")
@@ -170,13 +170,13 @@ end)
 
 T.case("a stop pressed while the lock asks to recover an owner starts no agent", function()
   local lock = core.lock
-  core.lock = function(w, run)
+  rawset(core, "lock", function(w, run)
     lock(w, run)
     w.stop_pending = true -- what a stop during the recovery dialog leaves behind
-  end
+  end)
   local before = core.jobs[workspace.id]
   local ok, err = pcall(function() T.await(function() core.start(workspace) end) end)
-  core.lock = lock
+  rawset(core, "lock", lock)
   workspace.stop_pending = nil
   assert(ok, err)
   assert(core.jobs[workspace.id] == before, "No agent started")

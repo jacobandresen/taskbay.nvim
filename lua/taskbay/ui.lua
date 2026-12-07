@@ -25,6 +25,7 @@ local function float(buf, width, height, extra, redraw)
   local win = vim.api.nvim_open_win(buf, true, vim.tbl_extend("force", geometry(width, height), extra))
   local resize = vim.api.nvim_create_autocmd("VimResized", {
     callback = function()
+      if not vim.api.nvim_win_is_valid(win) then return end
       vim.api.nvim_win_set_config(win, geometry(width, height))
       if redraw then redraw() end
     end,
@@ -142,7 +143,7 @@ local function focus(workspace)
   end)
 end
 
-function M.tab_click(number, _, button)
+function M.tab_click(number, _, button, _)
   if button ~= "l" then return end
   local tab = vim.api.nvim_list_tabpages()[number]
   if not tab then return end
@@ -356,7 +357,7 @@ local function draw()
     row("", "STATUS", "FILES", "TASK"),
   }
   dashboard_rows = {}
-  local glyph = (pcall(core.remote) and core.remote().glyph) or "\u{f09b}"
+  local tracker_glyph = (pcall(core.remote) and core.remote().glyph) or "\u{f09b}"
   local marks = {}
   local selected, under_cursor
   for index, entry in ipairs(visible_rows) do
@@ -369,7 +370,7 @@ local function draw()
     local meta = new and new.meta or {}
     local issue = type(meta.origin) == "string" and meta.origin:match("#(%d+)$")
     local pr_link = not new and entry.pr and entry.pr.number and ("  PR #" .. entry.pr.number) or ""
-    local link = (issue and ("  " .. glyph .. " #" .. issue .. (tostring(meta.state):lower() == "closed" and " closed" or "")) or "")
+    local link = (issue and ("  " .. tracker_glyph .. " #" .. issue .. (tostring(meta.state):lower() == "closed" and " closed" or "")) or "")
       .. pr_link
     local num_text = "#" .. (new and new.number or entry.number)
     local title_clip = math.max(8, width - 28 - #num_text - 1 - #progress - vim.fn.strdisplaywidth(link))
@@ -617,8 +618,9 @@ function M.launch(repo, issue)
     local workspace = core.prepare(repo, issue, "HEAD", true, sha)
     core.open(workspace)
     -- Another launch may take the last slot while this one waits on Git: then it stays prepared.
-    local started, problem = core.live() < core.settings().max_agents and pcall(core.start, workspace)
-    if problem and not tostring(problem):find("Agent limit reached", 1, true) then error(problem, 0) end
+    local started, problem = false, nil
+    if core.live() < core.settings().max_agents then started, problem = pcall(core.start, workspace) end
+    if not started and problem and not tostring(problem):find("Agent limit reached", 1, true) then error(problem, 0) end
     if not started then
       core.notify("Prepared " .. tasks.label(workspace) .. "; start it with p in " .. core.key("panel")
         .. " when a slot is free", vim.log.levels.INFO)
@@ -724,7 +726,10 @@ function M.standby()
   -- Each stand-in replays itself once setup has defined the real command.
   for name, command in pairs(commands()) do
     vim.api.nvim_create_user_command(name, function(opts)
-      if start() then vim.cmd(name .. (opts.bang and "!" or "") .. (opts.args ~= "" and " " .. opts.args or "")) end
+      if not start() then return end
+      assert((command[2].nargs or opts.args == "") and (command[2].nargs ~= "?" or #opts.fargs <= 1),
+        "Trailing characters: " .. opts.args)
+      command[1](opts)
     end, { nargs = "*", bang = command[2].bang, desc = "Taskbay (needs a Git repository)" })
   end
   -- Wake up on :cd into a repository or on opening one of its files; the filesystem check
@@ -793,7 +798,7 @@ function M.setup()
   end
   -- setup() can run again (a second require("taskbay").setup()); keep a single poll.
   if switch_timer then switch_timer:close() end
-  switch_timer = vim.uv.new_timer()
+  switch_timer = assert(vim.uv.new_timer())
   switch_timer:start(500, 2000, vim.schedule_wrap(function()
     local ok, err = pcall(refresh_dynamic_maps)
     -- Report a failing poll once, not every two seconds.

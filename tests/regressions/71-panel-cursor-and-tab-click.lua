@@ -3,7 +3,7 @@
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-71" })
 local core, ui, tasks, editor = require("taskbay.core"), require("taskbay.ui"), require("taskbay.store"), require("taskbay.editor")
 local repo = T.create_repository("alpha")
-_G.LazyVim = { root = function() return repo.root end }
+T.root(repo.root)
 ui.setup()
 
 T.case("redraws keep the cursor while a reveal waits for its row", function()

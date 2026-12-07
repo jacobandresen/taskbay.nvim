@@ -2,7 +2,7 @@
 local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/lib.lua")({ name = "regression-30" })
 local core, tasks, terminal = require("taskbay.core"), require("taskbay.store"), require("taskbay.terminal")
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = setmetatable({ detectors = {}, cache = {} }, { __call = function() return repository.root end }) }
+T.root(repository.root)
 
 T.case("toggle hides the sole agent window while a float is visible", function()
   local task = tasks.create(repository, "Toggle with float")

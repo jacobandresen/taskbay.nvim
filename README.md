@@ -35,7 +35,7 @@ GitHub issues you also need [gh](https://cli.github.com) (optional).
 | `Space a w`        | Open the task panel (`?` lists its keys) |
 | `Enter`            | Launch from `HEAD` in a separate worktree and tab |
 | `d` · `c` · `R`    | Inspect diff · continue · restart with current task |
-| `m`                | Commit and merge into your checkout (confirmed) |
+| `m`                | Commit and merge into your checkout (or push and open a PR; confirmed) |
 | `Space a x`        | Stop the current tab's task agent and close its tab; `p` in the panel resumes it |
 | `Space a p` / `F6` | Start, show or hide the tab's agent (`Space a p` focuses it); outside task tabs it runs in the main checkout |
 
@@ -53,6 +53,7 @@ opts = {
   agent = "pi",            -- lua/taskbay/agents/<name>.lua
   remote = "github",       -- lua/taskbay/remotes/<name>.lua
   remote_enabled = false,
+  finish_mode = "ask",     -- "local", "pr", or "ask"
   startup_agent = true,    -- show the main tab's agent at startup
   keys = {},               -- e.g. { panel = "<leader>tw" }; hints follow
   pi = { cmd = "pi", args = {}, provider = nil, model = nil },

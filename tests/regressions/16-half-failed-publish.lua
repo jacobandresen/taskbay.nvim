@@ -5,7 +5,7 @@ local core, editor, fields = require("taskbay.core"), require("taskbay.editor"),
 local remote = { number = 42, title = "Original", body = "Body", url = "https://github.com/test/repo/issues/42",
   state = "OPEN", labels = {}, assignees = {}, comments = {} }
 local fail_close = true
-core.run = function(argv, _, _, stdin)
+rawset(core, "run", function(argv, _, _, stdin)
   assert(argv[1] == "gh", vim.inspect(argv))
   if argv[3] == "view" then return { code = 0, stdout = vim.json.encode(remote) } end
   if argv[3] == "edit" then
@@ -19,7 +19,7 @@ core.run = function(argv, _, _, stdin)
     return { code = 0, stdout = "" }
   end
   error("Unexpected gh call: " .. vim.inspect(argv))
-end
+end)
 local target = { id = "draft", source = "github", host = "github.com", repo = "test/repo", number = 42, path = T.temp }
 core.workspaces[target.id] = target
 vim.t.taskbay_workspace = target.id

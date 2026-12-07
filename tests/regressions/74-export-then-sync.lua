@@ -5,7 +5,7 @@ local T = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h
   name = "regression-74", settings = { remote = "fake", remote_enabled = true },
 })
 local root = T.create_repository("repo", {}).root
-_G.LazyVim = { root = setmetatable({}, { __call = function() return root end }) }
+T.root(root)
 local issue
 package.loaded["taskbay.remotes.fake"] = {
   title = "Fake", glyph = "F",
@@ -22,7 +22,7 @@ package.loaded["taskbay.remotes.fake"] = {
   get = function() return vim.deepcopy(issue) end,
 }
 local core, tasks, remote = require("taskbay.core"), require("taskbay.store"), require("taskbay.remote")
-core.choose = function(items) return items[2] end
+rawset(core, "choose", function(items) return items[2] end)
 local function finish(fn, text)
   local count = #T.messages
   fn()

@@ -77,13 +77,23 @@ def one(flags, name):
     return flags.get(name, [None])[-1]
 
 
+def read_state():
+    with open(STATE, encoding="utf-8") as state_file:
+        return json.load(state_file)
+
+
+def write_state(state):
+    with open(STATE, "w", encoding="utf-8") as state_file:
+        json.dump(state, state_file)
+
+
 def main():
     args = sys.argv[1:]
     command, rest = tuple(args[:2]), args[2:]
     flags, positional = parse(command, rest)
-    with open(os.path.join(STATE_DIR, "calls.jsonl"), "a") as log:
+    with open(os.path.join(STATE_DIR, "calls.jsonl"), "a", encoding="utf-8") as log:
         log.write(json.dumps({"argv": args}) + "\n")
-    state = json.load(open(STATE))
+    state = read_state()
     repo_flag = one(flags, "--repo")
     if command[0] in ("issue", "pr") and repo_flag not in (REPO, "github.com/" + REPO):
         fail("unknown repository: %s" % repo_flag)
@@ -117,7 +127,7 @@ def main():
             "headRefName": one(flags, "--head"), "baseRefName": one(flags, "--base"),
             "isCrossRepository": False, "url": "https://github.com/%s/pull/%d" % (REPO, number),
         }
-        json.dump(state, open(STATE, "w"))
+        write_state(state)
         print(prs[str(number)]["url"])
     elif command == ("pr", "view"):
         if len(positional) != 1 or positional[0] not in prs:
@@ -144,7 +154,7 @@ def main():
                 "labels": [], "assignees": [], "milestone": None, "comments": [],
                 "url": "https://github.com/%s/issues/%d" % (REPO, number),
             }
-            json.dump(state, open(STATE, "w"))
+            write_state(state)
             print(issues[str(number)]["url"])
             return
         if len(positional) != 1 or positional[0] not in issues:
@@ -158,7 +168,7 @@ def main():
                 issue["title"] = one(flags, "--title")
             if body is not None:
                 issue["body"] = body
-            names = [l["name"] for l in issue["labels"]]
+            names = [label["name"] for label in issue["labels"]]
             names = [n for n in names if n not in flags.get("--remove-label", [])] + flags.get("--add-label", [])
             issue["labels"] = [{"name": n} for n in names]
             logins = [a["login"] for a in issue["assignees"]]
@@ -170,7 +180,7 @@ def main():
                 issue["milestone"] = {"title": one(flags, "--milestone")}
         else:
             issue["state"] = "CLOSED" if command[1] == "close" else "OPEN"
-        json.dump(state, open(STATE, "w"))
+        write_state(state)
         print("https://github.com/%s/issues/%s" % (REPO, positional[0]))
 
 

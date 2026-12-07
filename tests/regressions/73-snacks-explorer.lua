@@ -18,7 +18,7 @@ local function pick_readme(agent)
   end
   assert(vim.wait(3000, function() -- the cursor moves asynchronously
     local item = picker:current()
-    return item and item.file and vim.fs.basename(item.file) == "README.md"
+    return item ~= nil and item.file ~= nil and vim.fs.basename(item.file) == "README.md"
   end, 10), "The explorer cursor must reach README.md")
   picker.main = agent -- the window the explorer came from: the agent
   picker:action("confirm")

@@ -81,9 +81,10 @@ local function close_editor()
 end
 local function start_editor(cwd)
   close_editor()
-  input, output, errors = uv.new_pipe(false), uv.new_pipe(false), uv.new_pipe(false)
+  input, output, errors = assert(uv.new_pipe(false)), assert(uv.new_pipe(false)), assert(uv.new_pipe(false))
   local unpacker = vim.mpack.Unpacker()
   replies, stderr, exited = {}, {}, nil
+  ---@diagnostic disable-next-line: missing-fields
   process = assert(uv.spawn("nvim", {
     args = { "--embed", "-i", "NONE", "-u", temp .. "/init.lua", "README.md" },
     cwd = cwd or repo, env = env_list, stdio = { input, output, errors },
@@ -132,7 +133,7 @@ local function messages()
   local ok, state = pcall(lua, [[
     local core = require("taskbay.core")
     local lines = vim.deepcopy(_G.e2e_messages or {})
-    if vim.notify ~= _G.e2e_notify then lines[#lines + 1] = "-- WARNING: vim.notify was replaced; capture incomplete" end
+    if vim.notify ~= _G.e2e_notify then lines[#lines + 1] = "-- vim.notify was replaced; capture incomplete" end
     lines[#lines + 1] = ("-- mode=%s ft=%s buftype=%s tabs=%d"):format(vim.fn.mode(), vim.bo.filetype, vim.bo.buftype,
       #vim.api.nvim_list_tabpages())
     for id, workspace in pairs(core.workspaces) do

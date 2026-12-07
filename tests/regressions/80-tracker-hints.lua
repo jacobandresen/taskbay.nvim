@@ -7,7 +7,7 @@ local core, tasks, editor, ui = require("taskbay.core"), require("taskbay.store"
   require("taskbay.ui")
 T.snacks()
 local repository = T.create_repository("repo")
-_G.LazyVim = { root = function() return repository.root end }
+T.root(repository.root)
 
 T.case("exporting a linked task warns that it creates another issue", function()
   local target = tasks.create(repository, "Linked")
@@ -19,7 +19,7 @@ T.case("exporting a linked task warns that it creates another issue", function()
   core.repository = (function(original)
     return function(root, kind) return kind == "local" and original(root, kind) or { host = "github.com", repo = "team/repo", root = root } end
   end)(core.repository)
-  core.choose = function(_, prompt) asked = prompt return "Cancel" end
+  rawset(core, "choose", function(_, prompt) asked = prompt return "Cancel" end)
   T.await(function() require("taskbay.remote").export_task(target) end)
   vim.wait(500, function() return asked ~= nil end, 10)
   assert(asked and asked:find("already linked to github:github.com/team/repo#9", 1, true), tostring(asked))
@@ -60,10 +60,10 @@ T.case("a task copied from an issue names it in the panel, and :TaskbayExport th
   end
   local remote, exported = require("taskbay.remote"), nil
   local export = remote.export_task
-  remote.export_task = function(t) exported = t end
+  rawset(remote, "export_task", function(t) exported = t end)
   if vim.fn.exists(":TaskbayExport") == 0 then ui.setup() end
   vim.cmd("TaskbayExport")
-  remote.export_task = export
+  rawset(remote, "export_task", export)
   assert(exported and exported.number == target.number, vim.inspect(exported))
   vim.cmd.close()
 end)

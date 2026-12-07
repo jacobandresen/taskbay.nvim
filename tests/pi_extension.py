@@ -11,7 +11,8 @@ import unittest
 class PiExtensionTest(unittest.TestCase):
     def configure_agent(self, directory, root):
         # The pi settings template and local models: TASKBAY_PI_AGENT_DIR, else the dotfiles' pi/agent.
-        source = Path(os.environ.get("TASKBAY_PI_AGENT_DIR", root.parents[1] / "pi/agent"))
+        env_dir = os.environ.get("TASKBAY_PI_AGENT_DIR")
+        source = Path(env_dir) if env_dir else root.parents[1] / "pi/agent"
         if not (source / "settings.json.template").exists():
             self.skipTest(f"no pi settings template in {source}")
         settings = json.loads((source / "settings.json.template").read_text())

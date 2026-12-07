@@ -105,9 +105,11 @@ end
 -- Snacks may load after Taskbay: waited for, briefly.
 function M.startup(tries)
   tries = tries or 20
+  local argv = command()
   -- Not in a Neovim opened from a terminal inside Neovim, nor for a file Git hands over (a commit message).
   if not core.settings().startup_agent or core.current() or vim.env.NVIM
-    or vim.api.nvim_buf_get_name(0):find("/%.git/") or not command() or vim.fn.executable(command()[1]) ~= 1 then
+    or vim.api.nvim_buf_get_name(0):find("/%.git/") or vim.bo.filetype:find("^git")
+    or not argv or vim.fn.executable(argv[1]) ~= 1 then
     return
   end
   if not Snacks then
@@ -172,11 +174,12 @@ function M.send(visual)
     return core.notify("The agent is asking a question in its terminal; answer it, then send again", vim.log.levels.WARN)
   end
   local file = vim.api.nvim_buf_get_name(source)
-  if file == "" or vim.bo[source].buftype ~= "" then
+  if file == "" or vim.bo[source].buftype ~= "" or vim.fn.isdirectory(file) == 1 then
     return core.notify("Only file buffers can be sent; switch to a file (or :write a new one)", vim.log.levels.WARN)
   end
   local root = workspace and workspace.path or opts().cwd
-  if not core.inside(file, root) then
+  local ok_in, inside = pcall(core.inside, file, root)
+  if not (ok_in and inside) then
     return core.notify(
       workspace and "This file is outside the current task's worktree; switch task tabs before sending"
         or "This file is outside the agent's directory",
@@ -200,11 +203,11 @@ function M.send(visual)
   local text = ("File: %s%s (%sbuffer snapshot)\n```%s\n%s\n```\n"):format(vim.json.encode(path), label,
     vim.bo[source].modified and "unsaved " or "", vim.bo[source].filetype, content)
   -- The channel closes just before on_exit marks a job exited.
-  if not deliver(job and job.channel or vim.bo[term.buf].channel, text) then return end
+  if not deliver(job and job.channel or vim.bo[assert(term).buf].channel, text) then return end
   if workspace then
     core.show(workspace)
   else
-    term:show():focus()
+    assert(term):show():focus()
   end
   vim.cmd("startinsert")
 end
