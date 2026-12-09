@@ -135,7 +135,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
         for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
           terminal = terminal or vim.api.nvim_win_get_buf(win) == core.jobs[id].buf
         end
-        assert(not terminal, "Task tabs start with their pi terminals hidden")
+        assert(terminal, "Each task tab shows its own pi terminal")
       end
     end
     assert(owned[1] and owned[2] and owned[3] and not owned[4])
@@ -315,7 +315,7 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
         end
       end
     end
-    assert(terms == 0, "The restarted agent starts with its terminal hidden: " .. terms)
+    assert(terms == 1, "The restarted agent replaces the old terminal in the task tab: " .. terms)
   ]])
   local restarted
   for _, event in ipairs(agents()) do
