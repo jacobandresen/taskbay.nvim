@@ -77,7 +77,7 @@ function M.toggle(resume)
       end
       if not job.exited then return core.show(workspace) end
     end
-    return core.task(function() core.start(workspace) end)
+    return core.task(function() core.start(workspace); core.show(workspace) end)
   end
   local argv, problem = command()
   if not argv then return core.notify(problem, vim.log.levels.WARN) end

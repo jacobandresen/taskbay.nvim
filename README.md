@@ -56,7 +56,7 @@ opts = {
   finish_mode = "ask",     -- "local", "pr", or "ask"
   startup_agent = true,    -- show the main tab's agent at startup
   keys = {},               -- e.g. { panel = "<leader>tw" }; hints follow
-  pi = { cmd = "pi", args = {}, provider = nil, model = nil },
+  pi = { cmd = "pi", args = {}, provider = nil, model = nil, show_on_startup = false },
 }
 ```
 

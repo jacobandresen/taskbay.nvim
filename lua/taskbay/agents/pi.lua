@@ -91,4 +91,28 @@ end
 
 function M.terminal() return (base()) end
 
+function M.show_on_startup() return options().show_on_startup == true end
+
+function M.review(model)
+  return "Use the existing subagent tool with agent: reviewer, async: false, model: " .. model
+    .. " and the current cwd. Review this task's changes against its description and repository instructions. "
+    .. "Do not edit files, use workflow scripts, or start background agents."
+end
+
+M.delegation = "If explicitly asked to delegate, use pi-subagents in the foreground with async: false, "
+  .. "the current cwd, an explicit provider/model ID matching your active session model, "
+  .. "and no managed worktree. Do not start background or external agents."
+
+local installing = false
+function M.install()
+  assert(vim.fn.executable("npm") == 1, "npm is required to install pi-subagents")
+  -- Two npm ci runs in one directory corrupt node_modules.
+  assert(not installing, "The pi extension is already being installed")
+  installing = true
+  local ok, result = pcall(core().run, { "npm", "ci", "--ignore-scripts", "--omit=dev" }, M.dir, false, nil, core().long)
+  installing = false
+  if not ok then error(result, 0) end
+  return "Pinned pi-subagents installed.\n" .. vim.trim(result.stdout)
+end
+
 return M
