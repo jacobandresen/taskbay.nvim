@@ -4,6 +4,12 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-09
+
+### Added
+
+- Added `pi.show_on_startup` to keep task terminals hidden by default; F6 opens the terminal and focuses its input.
+
 ## [0.3.1] - 2026-12-07
 
 Hardening pass across buffer management, drafts, GitHub PR lookup, standby replay, terminal guards, and zero-warning editor diagnostics.
@@ -371,6 +377,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 First release.
 
 [0.3.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.8...v0.3.0
+[0.3.2]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.3.1...v0.3.2
 [0.2.8]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.5...v0.2.6

@@ -1443,7 +1443,7 @@ function M.start(workspace, issue)
       M.changed()
     end
   end, 5000)
-  M.show(workspace)
+  if not agent.show_on_startup or agent.show_on_startup() then M.show(workspace) else M.open(workspace) end
   M.changed()
   local moved = workspace.moved_from
   if update or moved then

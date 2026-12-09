@@ -174,7 +174,8 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     keys = {},               -- any subset of: panel, new, agent, toggle,
                              -- task, send, quit, stop, remote, revise,
                              -- publish
-    pi = { cmd = "pi", args = {}, provider = nil, model = nil },
+    pi = { cmd = "pi", args = {}, provider = nil, model = nil,
+           show_on_startup = false }, -- show the pi terminal when starting
   })
 <
 "pi.args" are extra pi arguments (a list of strings). Taskbay sets each run's
