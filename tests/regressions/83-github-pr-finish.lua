@@ -118,7 +118,7 @@ T.case("finish via PR pushes branch, creates PR with linked issue, closes tab, a
   -- Verify PR body in stub includes "Closes #42" and branch was pushed to origin.
   local st = read_gh_state()
   assert(st.prs["1"].body:find("Closes #42", 1, true), st.prs["1"].body)
-  assert(vim.system({ "git", "-C", origin, "rev-parse", "--verify", ws.branch }):wait().code == 0,
+  assert(vim.system({ "git", "--git-dir", origin, "rev-parse", "--verify", "refs/heads/" .. ws.branch }):wait().code == 0,
     "Branch must be pushed to origin")
 
   -- Panel shows "in review" and "PR #1".
@@ -247,7 +247,7 @@ T.case("hardening: renamed local branch updates existing PR, and non-origin remo
   T.await(function() core.finish(ws) end)
   local pr_num = ws.pr.number
   local old_branch = ws.branch
-  assert(vim.system({ "git", "-C", origin, "rev-parse", "--verify", old_branch }):wait().code == 0,
+  assert(vim.system({ "git", "--git-dir", origin, "rev-parse", "--verify", "refs/heads/" .. old_branch }):wait().code == 0,
     "Branch must be pushed to upstream")
 
   -- Rename the local branch so it differs from the PR's headRefName, then push an update to the same PR.
@@ -320,7 +320,7 @@ T.case("hardening: fork PRs, other-host issues, PR lookup by branch, and untrack
     finish(ws)
     local own = ws.pr.number
     assert(own ~= 90, "Must not adopt the fork's PR")
-    assert(vim.system({ "git", "-C", origin, "rev-parse", "--verify", ws.branch }):wait().code == 0,
+    assert(vim.system({ "git", "--git-dir", origin, "rev-parse", "--verify", "refs/heads/" .. ws.branch }):wait().code == 0,
       "Branch must be pushed to the sole remote")
     -- An issue on another host cannot be closed from this PR.
     assert(not read_gh_state().prs[tostring(own)].body:find("Closes", 1, true), read_gh_state().prs[tostring(own)].body)

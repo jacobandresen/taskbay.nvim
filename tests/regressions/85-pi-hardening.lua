@@ -43,6 +43,21 @@ local task = tasks.create(repository, "Pi hardening")
 local workspace = T.await(function() return core.prepare(repository, task, "main", true) end)
 core.open(workspace)
 
+T.case("review and install use the configured pi driver", function()
+  local review = pi.review("test-model")
+  assert(review:find("model: test%-model") and review:find("Do not edit files", 1, true), review)
+  local run = core.run
+  local calls = {}
+  rawset(core, "run", function(argv, cwd, quiet, input, timeout)
+    calls = { argv = argv, cwd = cwd, quiet = quiet, input = input, timeout = timeout }
+    return { stdout = "installed\n" }
+  end)
+  local result = pi.install()
+  rawset(core, "run", run)
+  assert(result == "Pinned pi-subagents installed.\ninstalled", result)
+  assert(calls.cwd == pi.dir and calls.argv[1] == "npm" and calls.argv[2] == "ci")
+end)
+
 T.case("status from a symlinked cwd counts; another directory's session keeps the task's", function()
   local job = T.start(workspace)
   local session, session_file = workspace.session, workspace.session_file
