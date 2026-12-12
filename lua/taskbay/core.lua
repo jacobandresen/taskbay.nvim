@@ -146,7 +146,7 @@ function M.settings()
     remote_enabled = false,
     finish_mode = "ask", -- "local", "pr", or "ask" (PR only when remote_enabled and a GitHub remote exist)
     agent = "pi", -- the coding agent driver: taskbay/agents/<agent>.lua
-    startup_agent = true, -- at startup in a Git repository, the main tab shows its agent
+    startup_agent = false, -- true: at startup in a Git repository, the main tab shows its agent
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
   }, user)
   assert(type(settings.keys == nil and {} or settings.keys) == "table", "taskbay.keys must be a table")

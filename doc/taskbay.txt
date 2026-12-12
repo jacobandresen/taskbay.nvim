@@ -102,9 +102,9 @@ input for window keys and scrolling; F6 hides the agent. An agent shows in
 one window, at most one per tab; files opened over it open beside it.
 
 The main tab is the first tab that is no task's. It and its agent work in
-the main checkout (or in a worktree of your own opened there); at startup it
-shows the agent beside your file, the cursor in the agent's input (see
-"startup_agent"). Closed, it opens
+the main checkout (or in a worktree of your own opened there). Its agent stays
+hidden at startup until F6 or Space a p; with "startup_agent" = true it shows
+beside your file, the cursor in its input. Closed, it opens
 again first. The tabline marks Taskbay's tabs (the main tab names its
 checkout and branch); other tabs are dim and named by their file. Snacks file
 explorers stay scoped to their own tab's checkout across tab switches and
@@ -169,7 +169,7 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     remote = "github",       -- taskbay/remotes/<remote>.lua
     remote_enabled = false,  -- tracker integration off until enabled
     finish_mode = "ask",     -- "local", "pr", or "ask" (PR when enabled)
-    startup_agent = true,    -- show the main tab's agent at startup
+    startup_agent = false,   -- true shows the main tab's agent at startup
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
     keys = {},               -- any subset of: panel, new, agent, toggle,
                              -- task, send, quit, stop, remote, revise,

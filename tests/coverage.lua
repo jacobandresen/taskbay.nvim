@@ -34,6 +34,8 @@ if vim.env.TASKBAY_COVERAGE_TEST then -- one traced test process
         opts.env = {}
         for key, value in pairs(vim.fn.environ()) do opts.env[#opts.env + 1] = key .. "=" .. value end
       end
+      -- Replace, not repeat: Neovim 0.13 rejects an environment with a duplicate key (E685).
+      opts.env = vim.tbl_filter(function(entry) return not entry:match("^TASKBAY_COVERAGE_[%u]+=") end, opts.env)
       vim.list_extend(opts.env, { "TASKBAY_COVERAGE_CHILD=1", "TASKBAY_COVERAGE_OUT=" .. out })
     end
     return spawn(cmd, opts, ...)
