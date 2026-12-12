@@ -24,13 +24,24 @@ H.run("taskbay e2e: wrote 4 tasks, ran 3 agents at once, queued a 4th, sent cont
 
   step("an error prompt is reported instead of hanging the harness")
   keys(":lua error('e2e-prompt')<CR>")
-  assert(vim.wait(30000, function() return H.rpc("nvim_get_mode").blocking end, 50), "The error must raise a prompt")
-  -- Only the deferred request gets a short timeout; the slow traced editor needs longer for the rest.
-  local rpc_timeout = H.opts.rpc_timeout
-  H.opts.rpc_timeout = 1000
-  local ok, err = pcall(lua, "return 1")
-  H.opts.rpc_timeout = rpc_timeout
-  assert(not ok and err:find("blocked at a prompt", 1, true) and err:find("e2e-prompt", 1, true), err)
+  local mode
+  assert(vim.wait(30000, function()
+    mode = H.rpc("nvim_get_mode")
+    return mode.blocking or mode.mode == "r"
+  end, 50), "The error must raise a prompt")
+  if mode.blocking then
+    -- Neovim 0.12: the prompt defers requests. Only the deferred request gets a short timeout;
+    -- the slow traced editor needs longer for the rest.
+    local rpc_timeout = H.opts.rpc_timeout
+    H.opts.rpc_timeout = 1000
+    local ok, err = pcall(lua, "return 1")
+    H.opts.rpc_timeout = rpc_timeout
+    assert(not ok and err:find("blocked at a prompt", 1, true) and err:find("e2e-prompt", 1, true), err)
+  else
+    -- Neovim 0.13+: the hit-enter prompt processes requests while it waits.
+    assert(lua("return 1") == 1, "The editor answers at a non-blocking prompt")
+    keys("<CR>")
+  end
   assert(lua("return 2") == 2, "The editor answers again once the prompt is dismissed")
   H.allow("e2e-prompt")
 

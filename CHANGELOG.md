@@ -4,6 +4,16 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
+### Changed
+
+- `startup_agent` now defaults to `false`: the main tab's agent stays hidden at startup until F6 or Space a p. Set it to `true` for the old behaviour.
+
+### Fixed
+
+- Tests pass on Neovim 0.13 (non-blocking hit-enter prompt; no duplicate environment keys for child editors).
+
 ## [0.3.3] - 2026-12-09
 
 ### Fixed
