@@ -4,6 +4,12 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Changed
+
+- The tabline reads the branch from `.git/HEAD` instead of running Git every two seconds, and shows a checkout at once.
+- Refreshing a task whose worktree already has its name runs one Git command instead of five.
+- Startup runs one Git command fewer: the nested-repository check asks Git only when a `.git` lies above.
+
 ## [0.4.0] - 2026-12-12
 
 ### Changed

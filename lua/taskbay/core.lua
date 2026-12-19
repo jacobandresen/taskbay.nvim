@@ -396,8 +396,9 @@ function M.home(root)
   return root
 end
 
--- The branch checked out in dir (its short commit when detached); nil outside Git. Asked of Git
--- (a reftable repository's HEAD file names no branch) and kept two seconds: the tabline asks often.
+-- The branch checked out in dir (its short commit when detached); nil outside Git. The tabline asks
+-- often, so the main checkout's HEAD file answers without starting Git. Otherwise (detached, a linked
+-- worktree, or a reftable repository, whose HEAD names ".invalid") Git does, kept two seconds.
 local branches = {}
 -- Git's trimmed output in dir, waited for: for redraws and checks outside task(). nil when it fails;
 -- raises when git cannot run at all.
@@ -406,6 +407,12 @@ local function git_now(dir, ...)
   return result.code == 0 and vim.trim(result.stdout) or nil
 end
 function M.branch(dir)
+  local head = io.open(dir .. "/.git/HEAD")
+  if head then
+    local name = (head:read("*l") or ""):match("^ref: refs/heads/(.+)$")
+    head:close()
+    if name and name ~= ".invalid" then return name end
+  end
   local cached = branches[dir]
   if cached and uv.now() - cached.at < 2000 then return cached.name end
   local name = git_now(dir, "symbolic-ref", "--short", "-q", "HEAD") or git_now(dir, "rev-parse", "--short", "HEAD")
@@ -523,7 +530,9 @@ function M.scope(path)
       or (home(path) .. " is not one, but " .. here[1] .. "/ is: :cd " .. here[1] .. " and try again.")
     return nil, "Taskbay requires an active Git repository.\n" .. hint
   end
-  local outer = toplevel(vim.fs.dirname(root))
+  -- Git is only asked when a .git lies above: this runs at every startup.
+  local above = vim.fs.dirname(root)
+  local outer = vim.fs.root(above, ".git") and toplevel(above)
   if outer then
     return nil, "Taskbay requires exactly one Git repository, but " .. home(root) .. " is nested inside "
       .. home(outer) .. ".\nOpen Neovim in a repository that is not nested."
@@ -2058,6 +2067,9 @@ function M.rename(workspace)
   local job = M.jobs[workspace.id]
   if (job and not job.exited) or external(workspace) then return end
   local old_path, old_branch = workspace.path, workspace.branch
+  -- Named after the task already: no Git needed. Every panel, tab switch and focus refreshes.
+  local stem = tasks.stem(workspace)
+  if vim.fs.basename(old_path) == stem and old_branch == tasks.branch(workspace, stem) then return end
   local function busy()
     if workspace.busy or workspace.deleted then return true end
     for _, buf in ipairs(file_buffers(old_path)) do
