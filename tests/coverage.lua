@@ -65,7 +65,7 @@ local hits = {}
 for _, key in ipairs(vim.fn.readfile(out)) do hits[key] = true end
 local ju = require("jit.util")
 local total, covered = 0, 0
-for _, name in ipairs({ "init", "core", "ui", "review", "remote", "store", "editor", "fields", "terminal", "remotes/github",
+for _, name in ipairs({ "init", "core", "ui", "review", "remote", "store", "editor", "fields", "terminal", "health", "remotes/github",
   "agents/pi" }) do
   local path = vim.fs.dirname(vim.fs.dirname(self_path)) .. "/lua/taskbay/" .. name .. ".lua"
   local source, lines = vim.fn.readfile(path), {}

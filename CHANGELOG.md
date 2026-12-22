@@ -4,11 +4,25 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+### Added
+
+- `finish_check`: a shell command that must pass in the worktree before a task is merged or pushed. When it fails, ask the agent to fix it, finish anyway or cancel.
+- `worktree_setup`: a shell command that prepares each new worktree (dependencies, `.env`) before its agent starts.
+- `:checkhealth taskbay`.
+
 ### Changed
 
+- Finishing locally first merges new commits of your branch into the task's worktree, so conflicts stay there and your checkout is never left half-merged. Taskbay offers to have the agent resolve them, and never commits unresolved files.
+- Task prompts no longer mention `pi-subagents`, which Taskbay does not install.
 - The tabline reads the branch from `.git/HEAD` instead of running Git every two seconds, and shows a checkout at once.
 - Refreshing a task whose worktree already has its name runs one Git command instead of five.
 - Startup runs one Git command fewer: the nested-repository check asks Git only when a `.git` lies above.
+
+### Removed
+
+- The pi driver's unused `install()` and `review()`.
 
 ## [0.4.0] - 2026-12-12
 

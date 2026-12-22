@@ -43,6 +43,8 @@ Up to `max_agents` agents (3) run at once. Extra tasks are prepared; press `p`
 in the panel when a slot is free.
 `Space a G` turns on GitHub: import picked issues or sync all (`I` / `S`) as local
 tasks without duplicates, and publish tasks as issues (`e`).
+Finishing merges your branch into the task's worktree first, so conflicts never reach
+your checkout. `:checkhealth taskbay` checks the setup.
 Everything else is in `:help taskbay`.
 
 ## ⚙️ Options
@@ -54,6 +56,8 @@ opts = {
   remote = "github",       -- lua/taskbay/remotes/<name>.lua
   remote_enabled = false,
   finish_mode = "ask",     -- "local", "pr", or "ask"
+  finish_check = nil,      -- e.g. "make test": must pass before a task lands
+  worktree_setup = nil,    -- e.g. "npm ci": prepares each new worktree
   startup_agent = false,   -- true shows the main tab's agent at startup
   keys = {},               -- e.g. { panel = "<leader>tw" }; hints follow
   pi = { cmd = "pi", args = {}, provider = nil, model = nil, show_on_startup = false },

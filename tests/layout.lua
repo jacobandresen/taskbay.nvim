@@ -380,7 +380,9 @@ H.run("taskbay layout: diff geometry, live resizing, multiselection, scoped sear
     vim.cmd("tabclose")
     vim.cmd("tabclose")
     core.workspaces.local_f = nil
-    require("taskbay.store").delete(lt)
+    -- As X does, with its buffers: one left open on the deleted file raises E211 at some later
+    -- point, and that prompt swallows the next key.
+    core.delete_pending(lt)
   ]])
   lua([[
     local core, ui = require("taskbay.core"), require("taskbay.ui")

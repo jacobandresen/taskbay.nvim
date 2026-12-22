@@ -145,6 +145,8 @@ function M.settings()
     remote = "github", -- the issue tracker driver: taskbay/remotes/<remote>.lua
     remote_enabled = false,
     finish_mode = "ask", -- "local", "pr", or "ask" (PR only when remote_enabled and a GitHub remote exist)
+    finish_check = nil, -- a shell command that must pass in the worktree before a task is merged or pushed
+    worktree_setup = nil, -- a shell command run once in each new worktree, before its agent starts
     agent = "pi", -- the coding agent driver: taskbay/agents/<agent>.lua
     startup_agent = false, -- true: at startup in a Git repository, the main tab shows its agent
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
@@ -165,6 +167,10 @@ function M.settings()
     "taskbay.finish_mode must be 'local', 'pr', or 'ask'"
   )
   assert(type(settings.startup_agent) == "boolean", "taskbay.startup_agent must be a boolean")
+  for _, name in ipairs({ "finish_check", "worktree_setup" }) do
+    assert(settings[name] == nil or (type(settings[name]) == "string" and vim.trim(settings[name]) ~= ""),
+      "taskbay." .. name .. " must be a shell command")
+  end
   assert(type(settings.state_dir) == "string" and vim.trim(settings.state_dir) ~= ""
     and vim.trim(settings.state_dir) ~= "/", "taskbay.state_dir must be a non-empty directory path")
   return settings
@@ -328,6 +334,19 @@ local function git_with(timeout)
 end
 local git, git_long = git_with(), git_with(M.long)
 M.git = git
+
+-- Runs a shell command from the settings in the task's worktree, with the main checkout in
+-- $TASKBAY_ROOT. Returns nil when it passes, else why it failed and the last lines of its output.
+local function shell(command, workspace)
+  local root = M.main_checkout(workspace.common) or workspace.task_root or ""
+  local result = M.run({ "env", "TASKBAY_ROOT=" .. root, "sh", "-c", "exec 2>&1\n" .. command },
+    workspace.path, true, nil, M.long)
+  if result.code == 0 then return nil end
+  local lines = vim.split(vim.trim((result.stdout:gsub("\27%[[%d;?]*%a", ""))), "\r?\n")
+  local tail = vim.tbl_map(M.clean, vim.list_slice(lines, math.max(1, #lines - 14)))
+  local reason = result.code == 124 and "timed out" or ("exit code " .. result.code)
+  return reason, table.concat(tail, "\n")
+end
 
 function M.real(path)
   local canonical, err = uv.fs_realpath(path)
@@ -591,7 +610,7 @@ local REQUIRED_FIELDS = {
 }
 local OPTIONAL_FIELDS = {
   url = "string", session_file = "string", task_sha = "string", moved_from = "string",
-  started = "boolean", finished = "boolean", restarts = "number", pr = "table",
+  started = "boolean", finished = "boolean", restarts = "number", pr = "table", setup_pending = "boolean",
 }
 local function valid_workspace(name, data)
   if type(data) ~= "table" or data.version ~= 1 or data.id ~= name or not tasks.valid_id(data.number) then
@@ -619,7 +638,8 @@ end
 
 -- What this editor last read from or wrote to each workspace.json. Another editor that ran the agent
 -- may have changed the session fields since: a save, or a start, here takes those it did not change.
-local SESSION_FIELDS = { "session", "session_file", "started", "restarts", "moved_from", "task_sha", "finished", "pr" }
+local SESSION_FIELDS = { "session", "session_file", "started", "restarts", "moved_from", "task_sha", "finished", "pr",
+  "setup_pending" }
 local known = {}
 local function merge_disk(workspace)
   local disk = stored(directory(workspace) .. "/workspace.json")
@@ -813,6 +833,7 @@ local function create(repo, issue, ref, reuse, base_sha, target, id)
     branch = branch,
     base_ref = ref,
     base_sha = sha,
+    setup_pending = not attached and M.settings().worktree_setup ~= nil or nil,
   }
   workspace.session = session_name(workspace)
   M.save(workspace)
@@ -1311,7 +1332,24 @@ function M.attach_input(buf, is_alive)
   })
 end
 
-function M.start(workspace, issue)
+-- A new worktree lacks what Git ignores (dependencies, .env): settings.worktree_setup provides it.
+-- One that failed stays pending, so the next start runs it again.
+local function setup_worktree(workspace)
+  local command = M.settings().worktree_setup
+  if command then
+    notify("Setting up " .. tasks.label(workspace) .. "'s worktree: " .. command, vim.log.levels.INFO)
+    local reason, output = shell(command, workspace)
+    if reason then
+      error(("Worktree setup failed (%s): %s\n%s\nNo agent started; p in %s runs it again")
+        :format(reason, command, output, M.key("panel")), 0)
+    end
+  end
+  workspace.setup_pending = nil
+  M.save(workspace)
+end
+
+-- note: text the agent gets once it is ready, before any task update.
+function M.start(workspace, issue, note)
   assert(not M.quitting, "Taskbay is quitting; no agent starts")
   settle_rename(workspace)
   M.validate(workspace)
@@ -1322,6 +1360,7 @@ function M.start(workspace, issue)
     "Agent limit reached; stop a task from " .. M.key("panel") .. " before starting another")
   local agent = M.agent()
   agent.check()
+  if workspace.setup_pending then setup_worktree(workspace) end
   if workspace.session_file and not uv.fs_stat(workspace.session_file) then
     local owner = owner_of(directory(workspace) .. "/owner.json")
     assert(not (owner and owner.token ~= token and (alive(owner.pid) or alive(owner.job_pid))),
@@ -1455,9 +1494,9 @@ function M.start(workspace, issue)
   if not agent.show_on_startup or agent.show_on_startup() then M.show(workspace) else M.open(workspace) end
   M.changed()
   local moved = workspace.moved_from
-  if update or moved then
-    -- Resumed after the task file changed or the worktree moved: tell the conversation once
-    -- the agent reports it is ready.
+  if update or moved or note then
+    -- Resumed after the task file changed or the worktree moved, or with a note from finishing: tell
+    -- the conversation once the agent reports it is ready.
     local deadline = uv.now() + 300000 -- the user may first answer pi's trust question
     local function ready()
       if M.jobs[workspace.id] ~= job or job.exited then return end
@@ -1465,11 +1504,12 @@ function M.start(workspace, issue)
       if job.sequence and not M.prompting(job) then
         if moved then
           if M.paste(workspace, "This task's worktree moved from " .. moved .. " to " .. workspace.path
-            .. " (branch " .. workspace.branch .. "). Use paths under the new worktree from now on.", not update) then
+            .. " (branch " .. workspace.branch .. "). Use paths under the new worktree from now on.", not (update or note)) then
             workspace.moved_from = nil
             M.save(workspace)
           end
         end
+        if note then M.paste(workspace, note, not update) end
         if update then send_update(workspace, update) end
         return
       end
@@ -1562,39 +1602,134 @@ local function reload_merged(root, names)
   end
 end
 
+-- Reload the buffers of root's files that differ from the commit before (in the commit to, else on
+-- disk). The merge is in: a buffer that cannot reload must not fail the finish.
+local function reload_since(root, before, to)
+  local reloaded, problem = pcall(function()
+    reload_merged(root, git(root, "diff", "--name-only", "--no-renames", "-z", before, to or "--"))
+  end)
+  if not reloaded then notify("Cannot reload merged files: " .. tostring(problem), vim.log.levels.WARN) end
+end
+
+-- Files of an unfinished merge in the worktree that are not marked resolved (git add).
+local function unmerged(workspace)
+  return vim.split(git(workspace.path, "diff", "--name-only", "--diff-filter=U", "-z"), "\0",
+    { plain = true, trimempty = true })
+end
+
+-- Hand the task back to its agent: a running one gets the note, a stopped one resumes with it.
+local function ask_agent(workspace, note)
+  local job = M.jobs[workspace.id]
+  if not job or job.exited then return M.start(workspace, nil, note) end
+  assert(M.paste(workspace, note, true), "The agent is busy with a question; answer it in its terminal first")
+  M.show(workspace)
+end
+
+-- The destination was merged into the worktree and conflicts there: the main checkout is untouched.
+local function resolve_conflicts(workspace, files)
+  local list = "- " .. table.concat(vim.tbl_map(M.clean, files), "\n- ")
+  local ask, undo = "Ask the agent to resolve them", "Undo the merge in the worktree"
+  local choice = M.choose({ "Resolve them myself", ask, undo }, tasks.label(workspace)
+    .. " has merge conflicts\n\nIn its worktree (your checkout is unchanged):\n" .. list
+    .. "\nOnce they are resolved and marked with git add, finish again.")
+  if choice == ask then
+    ask_agent(workspace, "Finishing this task merged its destination branch into this worktree, with conflicts in:\n"
+      .. list .. "\n\nResolve every conflict, keeping the intent of both sides, and mark each file with git add. "
+      .. "Run the relevant tests and report the result. Do not commit or abort the merge.")
+  elseif choice == undo then
+    local before = vim.trim(git(workspace.path, "rev-parse", "HEAD"))
+    local changed = git(workspace.path, "diff", "--name-only", "--no-renames", "-z", before, "--")
+    git_long(workspace.path, "merge", "--abort")
+    reload_merged(workspace.path, changed)
+    notify("Undid the merge in " .. tasks.label(workspace) .. "'s worktree", vim.log.levels.INFO)
+  elseif choice then
+    M.open(workspace)
+  end
+  M.changed()
+end
+
+-- Merge the destination's commit into the task branch, in its worktree, so conflicts never reach the
+-- main checkout and the check sees what will land. Returns the conflicting files.
+local function merge_destination(workspace, primary, commit)
+  if M.run({ "git", "merge-base", "--is-ancestor", commit, "HEAD" }, workspace.path, true).code == 0 then
+    return {}
+  end
+  local before = vim.trim(git(workspace.path, "rev-parse", "HEAD"))
+  local result = M.run({ "git", "merge", "--ff", "-m", "Merge " .. primary.branch .. " into " .. workspace.branch,
+    commit }, workspace.path, true, nil, M.long)
+  local files = result.code ~= 0 and unmerged(workspace) or {}
+  if result.code ~= 0 and #files == 0 then
+    M.run({ "git", "merge", "--abort" }, workspace.path, true) -- nothing to resolve: a hook refused it, say
+    error(("Cannot merge %s into %s: %s"):format(primary.branch, workspace.branch,
+      vim.trim(result.stderr .. "\n" .. result.stdout)), 0)
+  end
+  reload_since(workspace.path, before)
+  return files
+end
+
+-- settings.finish_check in the worktree; true when the task may land.
+local function passes_check(workspace)
+  local command = M.settings().finish_check
+  if not command then return true end
+  notify("Checking " .. tasks.label(workspace) .. ": " .. command, vim.log.levels.INFO)
+  local reason, output = shell(command, workspace)
+  if not reason then return true end
+  local ask, anyway = "Ask the agent to fix it", "Finish anyway"
+  local choice = M.choose({ "Cancel", ask, anyway }, ("The check failed for %s (%s)\n\n%s\n%s")
+    :format(tasks.label(workspace), reason, command, output))
+  if choice == ask then
+    ask_agent(workspace, ("The check that runs before this task is finished failed (%s): %s\n\n%s\n\n"
+      .. "Fix the cause in this worktree, run the check again and report the result. Do not commit.")
+      :format(reason, command, output))
+  end
+  return choice == anyway
+end
+
 -- Stop a running agent and commit any uncommitted worktree changes before finishing.
 local function commit_worktree(workspace, running, job)
   if running then
     assert(M.stop_wait(workspace, job), "The agent did not stop; inspect its terminal before finishing")
   end
+  -- git add -A would mark conflicts as resolved and commit their markers.
+  assert(#unmerged(workspace) == 0, "The worktree has unresolved merge conflicts; finish again to handle them")
   -- Count again: files can change while the dialog is open or before the agent has stopped.
   local count, status_error = changed_count(workspace.path)
   assert(count, "Cannot inspect worktree status: " .. tostring(status_error))
-  if count > 0 then
+  -- A merge resolved to the task's own side changes no file but still needs its commit.
+  local merging = M.run({ "git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD" }, workspace.path, true).code == 0
+  if count > 0 or merging then
     git_long(workspace.path, "add", "-A")
     git_long(workspace.path, "commit", "-m", tasks.label(workspace))
     workspace.files = 0
   end
 end
 
--- Merge workspace.branch into the primary checkout's current branch and mark finished.
-local function finish_local(workspace, primary, primary_label)
-  local destination_branch = vim.trim(git(primary.path, "branch", "--show-current"))
-  assert(destination_branch == primary.branch,
-    "Merge destination branch changed; expected " .. primary.branch .. ", found "
-      .. (destination_branch ~= "" and destination_branch or "detached HEAD") .. ". Review and finish again")
+-- The primary checkout must still be on the branch the user confirmed. Returns its commit.
+local function destination(primary, what)
+  local branch = vim.trim(git(primary.path, "branch", "--show-current"))
+  assert(branch == primary.branch, what .. " branch changed; expected " .. primary.branch .. ", found "
+    .. (branch ~= "" and branch or "detached HEAD") .. ". Review and finish again")
+  return vim.trim(git(primary.path, "rev-parse", "HEAD"))
+end
+
+-- Merge workspace.branch into the primary checkout's current branch and mark finished. The branch
+-- already holds the destination's commit before.
+local function finish_local(workspace, primary, primary_label, before)
+  assert(destination(primary, "Merge destination") == before,
+    primary.branch .. " got new commits while finishing; finish again to include them")
+  -- Once the destination was merged into the task branch (now or in an earlier finish), a fast-forward
+  -- would make the task's commits the destination's first-parent history: merge with a commit then.
+  local oldest = vim.trim(git(primary.path, "rev-list", "--first-parent", "--parents", "--end-of-options",
+    before .. ".." .. workspace.branch, "--")):match("[^\n]*$")
+  local forward = oldest == "" or vim.split(oldest, " ")[2] == before
   -- Git itself refuses a merge that would overwrite uncommitted changes in the primary checkout.
-  local before = vim.trim(git(primary.path, "rev-parse", "HEAD"))
-  local ok, err = pcall(git_long, primary.path, "merge", "--no-edit", "--", workspace.branch)
+  local ok, err = pcall(git_long, primary.path, "merge", forward and "--ff" or "--no-ff", "--no-edit", "--",
+    workspace.branch)
   if not ok then
     error("Merge failed: " .. tostring(err)
       .. "\nResolve in " .. primary.path .. " or back out with: git merge --abort", 0)
   end
-  -- The merge is in: a buffer that cannot reload must not fail the finish.
-  local reloaded, problem = pcall(function()
-    reload_merged(primary.path, git(primary.path, "diff", "--name-only", "--no-renames", "-z", before, "HEAD"))
-  end)
-  if not reloaded then notify("Cannot reload merged files: " .. tostring(problem), vim.log.levels.WARN) end
+  reload_since(primary.path, before, "HEAD")
   local first = not workspace.finished
   workspace.finished = true
   M.save(workspace)
@@ -1618,10 +1753,7 @@ end
 
 -- Push workspace.branch and open (or update) a Pull Request on GitHub for review and merge.
 local function finish_pr(workspace, primary, remote, repo)
-  local destination_branch = vim.trim(git(primary.path, "branch", "--show-current"))
-  assert(destination_branch == primary.branch,
-    "PR base branch changed; expected " .. primary.branch .. ", found "
-      .. (destination_branch ~= "" and destination_branch or "detached HEAD") .. ". Review and finish again")
+  destination(primary, "PR base")
   local existing
   if type(workspace.pr) == "table" and type(workspace.pr.number) == "number" and remote.pr_status then
     local ok_pr, status = pcall(remote.pr_status, repo, workspace.pr.number)
@@ -1680,7 +1812,7 @@ local function finish_pr(workspace, primary, remote, repo)
 end
 
 -- Finish a task: stop the agent if it is still running, commit whatever the agent left
--- in its worktree, and either merge locally or push and open a GitHub PR for review.
+-- in its worktree, run the check, and either merge locally or push and open a GitHub PR for review.
 -- A human decision from the panel (m); agents never merge.
 function M.finish(workspace)
   assert_not_external(workspace, "finish")
@@ -1694,6 +1826,8 @@ function M.finish(workspace)
   assert(primary.branch, "No checked-out branch in the primary worktree to merge into")
   local count, status_error = changed_count(workspace.path)
   assert(count, "Cannot inspect worktree status: " .. tostring(status_error))
+  local conflicts = unmerged(workspace)
+  if #conflicts > 0 then return resolve_conflicts(workspace, conflicts) end
   local settings = M.settings()
   local mode = settings.finish_mode
   local remote, repo
@@ -1721,14 +1855,22 @@ function M.finish(workspace)
     .. "Worktree: " .. worktree_state .. "\n"
     .. (mode ~= "pr" and ("Merges " .. workspace.branch .. " into " .. primary.branch .. " (at " .. primary_label .. ")\n") or "")
     .. (remote and repo and ("PR target: " .. repo.repo .. " (" .. workspace.branch .. " -> " .. primary.branch .. ")\n") or "")
+    .. (settings.finish_check and ("Check: " .. settings.finish_check .. "\n") or "")
     .. (workspace.finished and "Already finished before; the merge is repeated." or "")
   local chosen = M.choose(choices, message)
   if chosen ~= local_action and chosen ~= pr_action then return end
   commit_worktree(workspace, running, job)
+  local before
+  if chosen == local_action then
+    before = destination(primary, "Merge destination")
+    conflicts = merge_destination(workspace, primary, before)
+    if #conflicts > 0 then return resolve_conflicts(workspace, conflicts) end
+  end
+  if not passes_check(workspace) then return end
   if chosen == pr_action then
     finish_pr(workspace, primary, remote, repo)
   else
-    finish_local(workspace, primary, primary_label)
+    finish_local(workspace, primary, primary_label, before)
   end
 end
 

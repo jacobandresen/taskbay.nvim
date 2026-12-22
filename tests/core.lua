@@ -738,7 +738,7 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   assert(vim.wait(4000, function() return watched_job.exited end, 10) and watched_job.watcher:is_closing(),
     "Quit stops pi and its watcher")
 
-  -- Finish reports merge conflicts; delete refuses unsaved task edits.
+  -- Finish reports a refused merge; delete refuses unsaved task edits.
   local conflict = tasks.create(lrepo, "Conflicting work")
   local cws = await(function() return core.prepare(lrepo, { number = conflict.number, title = conflict.title }, "main") end)
   write(cws.path .. "/conflict.txt", { "worktree" })
@@ -746,8 +746,12 @@ T.case("routing, Git scopes, lifecycle, context, stop/resume and dashboard", fun
   cmd({ "git", "add", "conflict.txt" }, lrepo.root)
   cmd({ "git", "commit", "-m", "Conflict" }, lrepo.root)
   rawset(core, "choose", function() return "Commit and merge" end)
+  -- Uncommitted work in the main checkout that the merge would overwrite: Git refuses.
+  write(lrepo.root .. "/blocked.txt", { "uncommitted" })
+  write(cws.path .. "/blocked.txt", { "task" })
+  vim.fn.delete(cws.path .. "/conflict.txt")
   fails(function() core.finish(cws) end, "Merge failed")
-  cmd({ "git", "merge", "--abort" }, lrepo.root)
+  vim.fn.delete(lrepo.root .. "/blocked.txt")
   vim.cmd.tabnew() -- away from the pinned agent window
   vim.cmd.edit(vim.fn.fnameescape(tasks.file(cws)))
   vim.api.nvim_buf_set_lines(0, -1, -1, false, { "unsaved" })

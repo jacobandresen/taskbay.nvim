@@ -60,7 +60,13 @@ agents run with your user's permissions.
    R restarts with the edited task in a new conversation (the worktree stays).
 4. m stops the agent, commits the worktree, and merges the branch into your
    checkout (or pushes and opens a GitHub PR when enabled; see "finish_mode"),
-   after confirmation.
+   after confirmation. With "finish_check" set, that command must pass first;
+   if it fails you can ask the agent to fix it, or finish anyway.
+
+Before a local merge, new commits on your branch are merged into the task's
+worktree. Conflicts therefore stay there, and your checkout is unchanged: ask
+the agent to resolve them, resolve them yourself, or undo that merge. Mark
+resolved files with "git add" and press m again.
 
 At most "max_agents" agents run at once; further tasks are prepared.
 Press p in the panel when a slot is free.
@@ -159,6 +165,10 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
 :TaskbayQuit                                                    *:TaskbayQuit*
     Stop all agents and quit, after confirmation.
 
+:checkhealth taskbay                                          *taskbay-health*
+    Check Neovim, Git, snacks.nvim, the options, the state directory, the
+    agent and (with the integration on) the gh login.
+
 ==============================================================================
 6. OPTIONS                                                   *taskbay-options*
 
@@ -169,6 +179,8 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     remote = "github",       -- taskbay/remotes/<remote>.lua
     remote_enabled = false,  -- tracker integration off until enabled
     finish_mode = "ask",     -- "local", "pr", or "ask" (PR when enabled)
+    finish_check = nil,      -- shell command that must pass before a merge/PR
+    worktree_setup = nil,    -- shell command that prepares a new worktree
     startup_agent = false,   -- true shows the main tab's agent at startup
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
     keys = {},               -- any subset of: panel, new, agent, toggle,
@@ -178,6 +190,16 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
            show_on_startup = false }, -- show the pi terminal when starting
   })
 <
+"finish_check" and "worktree_setup" run with sh in the task's worktree, for at
+most ten minutes, with the main checkout's path in $TASKBAY_ROOT. >lua
+  finish_check = "make test",
+  worktree_setup = 'cp "$TASKBAY_ROOT/.env" . && npm ci',
+<
+The setup runs once per worktree, before its first agent starts, to provide
+what Git ignores. If it fails no agent starts, and p runs it again. Finishing
+commits every file Git does not ignore, so ignore what the setup creates (the
+pattern "node_modules/" does not match a symlink; "node_modules" does).
+
 "pi.args" are extra pi arguments (a list of strings). Taskbay sets each run's
 session, name and prompt, so arguments that do that (--session, --session-id,
 --no-session, --continue, --resume, --fork, --name, --mode, --print, --) are
