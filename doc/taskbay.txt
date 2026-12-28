@@ -28,8 +28,8 @@ Requirements: Neovim 0.12+, Git 2.29+, make, the Fennel compiler (1.6.1,
 optional, for the GitHub integration.
 
 Installing fetches wei once and compiles the plugin: give your
-plugin manager "make" as the build step, or run it in the plugin's directory
-after each update.
+plugin manager "make" as the build step. When that did not happen since the last
+update, Taskbay compiles itself as Neovim starts, or says why it cannot.
 
 ==============================================================================
 2. AGENT GUIDELINES                                       *taskbay-guidelines*

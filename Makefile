@@ -27,6 +27,7 @@ COMPILE := $(FENNEL) --globals vim,LazyVim,jit,arg,unpack,setfenv --correlate --
 
 plugin: $(LUA)
 	@rm -f $(STALE)
+	@touch lua/.compiled # plugin/taskbay.vim compares the sources with it
 
 build: plugin $(TESTS) $(LINKS)
 
@@ -39,7 +40,7 @@ compiler:
 lua/%.lua: fnl/%.fnl Makefile
 	@mkdir -p $(dir $@)
 	@echo $<
-	@{ printf '%s' '-- Generated from $<; do not edit. '; $(COMPILE) $<; } > $@.tmp && mv $@.tmp $@ || { rm -f $@.tmp; exit 1; }
+	@{ printf '%s' '-- Generated from $<; do not edit. '; $(COMPILE) $<; } > $@.$$$$ && mv $@.$$$$ $@ || { rm -f $@.$$$$; exit 1; }
 
 $(WEI_SOURCE)/.git/FETCH_HEAD:
 	@git init -q --object-format=sha256 $(WEI_SOURCE)
@@ -49,12 +50,12 @@ $(WEI_SOURCE)/.git/FETCH_HEAD:
 $(WEI): lua/taskbay/wei/%.lua: $(WEI_SOURCE)/.git/FETCH_HEAD Makefile
 	@mkdir -p $(dir $@)
 	@echo wei: src/$*.fnl
-	@$(COMPILE) $(WEI_SOURCE)/src/$*.fnl > $@.tmp && mv $@.tmp $@ || { rm -f $@.tmp; exit 1; }
+	@$(COMPILE) $(WEI_SOURCE)/src/$*.fnl > $@.$$$$ && mv $@.$$$$ $@ || { rm -f $@.$$$$; exit 1; }
 
 .build/tests/%.lua: tests/%.fnl Makefile
 	@mkdir -p $(dir $@)
 	@echo $<
-	@$(COMPILE) $< > $@.tmp && mv $@.tmp $@ || { rm -f $@.tmp; exit 1; }
+	@$(COMPILE) $< > $@.$$$$ && mv $@.$$$$ $@ || { rm -f $@.$$$$; exit 1; }
 
 $(LINKS):
 	@mkdir -p $(dir $@)

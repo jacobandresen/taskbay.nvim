@@ -4,6 +4,12 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-28
+
+### Changed
+
+- An update that was not compiled no longer keeps Taskbay from loading, or running its old code: it compiles itself at the next start, or says why it cannot. `build = "make"` still does that while updating instead.
+
 ## [0.6.0] - 2026-12-28
 
 ### Added
@@ -446,6 +452,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.6.1]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.3.3...v0.4.0

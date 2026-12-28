@@ -194,16 +194,38 @@
 
 (T.issue :not-compiled
   (fn []
-    (T.case "a plugin that was not compiled says how, a compiled one nothing"
+    (local root (.. T.temp :/plugin))
+    (local log (.. T.temp :/log))
+    (fn makefile [command] (T.write (.. root :/Makefile) [".PHONY: plugin" "plugin:" (.. "\t@" command)]))
+    ;; What an editor that loads the plugin says.
+    (fn load [?env]
+      (let [argv [vim.v.progpath :--headless :-u :NONE :-i :NONE :--cmd "source plugin/taskbay.vim" "+messages" :+qa]
+            result (: (vim.system argv {:cwd root :text true :env ?env}) :wait 20000)]
+        (.. result.stdout result.stderr)))
+    (fn compiled [] (length (vim.fn.readfile log)))
+    (fn age [path] (assert (vim.uv.fs_utime (.. root path) 1000 1000)))
+    (T.write (.. root :/plugin/taskbay.vim) (vim.fn.readfile (.. T.plugin :/plugin/taskbay.vim)))
+    (T.write (.. root :/fnl/taskbay/init.fnl) [""])
+    (T.write log [])
+
+    (T.case "a plugin that cannot be compiled says why"
       (fn []
-        (fn load [root]
-          (T.sh [vim.v.progpath :--headless :-u :NONE :-i :NONE :--cmd (.. "source " root :/plugin/taskbay.vim)
-                 "+redir! > said" "+silent messages" "+redir END" :+qa] T.temp)
-          (T.read_bytes (.. T.temp :/said)))
-        (T.write (.. T.temp :/bare/plugin/taskbay.vim) (vim.fn.readfile (.. T.plugin :/plugin/taskbay.vim)))
-        (let [text (load (.. T.temp :/bare))]
-          (assert (T.has text "build = \"make\"") text))
-        (let [text (load T.plugin)]
-          (assert (not (T.has text :taskbay)) text))))))
+        (makefile "echo no fennel here >&2; exit 1")
+        (let [text (load)]
+          (assert (and (T.has text "Cannot compile taskbay.nvim") (T.has text "no fennel here")) text))
+        (let [text (load {:PATH :/nowhere})]
+          (assert (T.has text "make is not installed") text))))
+
+    (T.case "it is compiled at startup once, and again after an update"
+      (fn []
+        (makefile (.. "mkdir -p lua; echo >> " log "; touch lua/.compiled"))
+        (let [text (load)]
+          (assert (T.has text "Compiled taskbay.nvim") text))
+        (let [text (load)]
+          (assert (not (T.has text :taskbay)) text))
+        (assert (= 1 (compiled)))
+        (age :/lua/.compiled)
+        (load)
+        (assert (= 2 (compiled)))))))
 
 (T.done "taskbay environment: Git variables, configuration, leftover processes, reboot, full disk")

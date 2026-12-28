@@ -23,6 +23,7 @@ and an agent:
 [pi](https://github.com/earendil-works/pi) by default. For
 GitHub issues you also need [gh](https://cli.github.com) (optional).
 Installing compiles the plugin with `make`, which fetches [wei](https://github.com/aklt/wei) once.
+Without `build = "make"`, or when that failed, Taskbay compiles itself at the next start.
 
 ```lua
 { "jacobandresen/taskbay.nvim", version = "*", lazy = false,
