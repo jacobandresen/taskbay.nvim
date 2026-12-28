@@ -4,6 +4,8 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-28
+
 ### Added
 
 - `:TaskbayPlan [milestone]`, `P` in the panel and `require("taskbay").plan()`: order, prioritise, estimate, link and close the open tasks as [wei](https://github.com/aklt/wei) lines. Every change is written to the tasks ([#36](https://github.com/jacobandresen/taskbay.nvim/issues/36)).
@@ -444,6 +446,9 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.6.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.3.3...v0.4.0
 [0.3.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.2.8...v0.3.0
 [0.3.3]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.3.1...v0.3.2
