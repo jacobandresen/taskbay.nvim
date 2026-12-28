@@ -16,7 +16,7 @@ WEI := $(patsubst %,lua/taskbay/wei/%.lua,api clone commands datetime key text)
 LUA := $(patsubst fnl/%.fnl,lua/%.lua,$(shell find fnl -name '*.fnl')) $(WEI)
 TESTS := $(patsubst %.fnl,.build/%.lua,$(shell find tests -name '*.fnl'))
 # What the compiled tests find next to them: the plugin, the pi extension and the other fixtures.
-LINKS := $(addprefix .build/,lua agents $(wildcard tests/*.py tests/fixtures/*.py tests/fixtures/*.ts))
+LINKS := $(addprefix .build/,lua agents plugin $(wildcard tests/*.py tests/fixtures/*.py tests/fixtures/*.ts))
 STALE := $(filter-out $(LUA) $(TESTS),$(shell find lua .build/tests -name '*.lua' 2>/dev/null))
 
 # --correlate keeps Lua line numbers equal to the Fennel ones: errors and coverage name source lines.

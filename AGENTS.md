@@ -10,6 +10,7 @@ and fetches wei to `.build/` once.
 
 - `make`: compile. There is no hand-written Lua here, so never edit or add any: the plugin
   compiles to `lua/`, which Neovim loads, the tests to `.build/`. Git ignores both; never commit Lua.
+  `plugin/taskbay.vim` warns users who did not compile.
 - `make test T="core regressions/task-click"`: the tests named; without `T`, all of them.
 - `make coverage`: must stay at 100% of lines.
 

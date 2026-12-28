@@ -331,30 +331,6 @@
     (wait-for "The Fields tab must open"
               #(not= nil (: (vim.api.nvim_buf_get_name 0) :find "task://fields/" 1 true))))
 
-  ;; The offline GitHub CLI (tests/fixtures/gh_stub.py) for the editor, seeded with issues (as gh
-  ;; issue view --json returns them). calls(verb?) returns the argv of every gh call, or only of
-  ;; "issue <verb>".
-  (fn gh [?issues]
-    (let [dir (.. temp :/gh)
-          issues-file (.. dir :/issues.json)
-          log (.. dir :/calls.jsonl)
-          seeded (collect [_ issue (ipairs (or ?issues []))] (tostring issue.number) issue)]
-      (vim.fn.mkdir dir :p)
-      (vim.fn.writefile [(vim.json.encode {:issues (if (next seeded) seeded (vim.empty_dict))})]
-                        issues-file)
-      (T.script :gh (.. "GH_STUB_DIR=" (quote-arg dir) " exec python3 "
-                        (quote-arg (.. fixtures :gh_stub.py)) " \"$@\""))
-      {: dir
-       :issue (fn [number]
-                (let [data (vim.json.decode (table.concat (vim.fn.readfile issues-file) "\n"))]
-                  (. data.issues (tostring number))))
-       :calls (fn [?verb]
-                (icollect [_ line (ipairs (if (= 1 (vim.fn.filereadable log))
-                                              (vim.fn.readfile log)
-                                              []))]
-                  (let [{: argv} (vim.json.decode line)]
-                    (when (or (not ?verb) (= ?verb (. argv 2))) argv))))}))
-
   ;; boot-opts.cwd: start the editor in another directory than H.repo.
   (fn boot [?boot-opts]
     (start-editor (. (or ?boot-opts {}) :cwd))
@@ -373,6 +349,6 @@
     (T.done summary))
 
   {: opts : temp : repo : release : sh : rpc : keys : pick : step : agents : messages : boot : allow
-   : layout : diff : fields : gh : run :lua in-editor
+   : layout : diff : fields :gh T.gh : run :lua in-editor
    :wait_for wait-for :close close-editor :invariants check-invariants
    :create_repository create-repository :exited #exited})

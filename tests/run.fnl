@@ -8,7 +8,7 @@
 
 (fn all-tests []
   (let [tests [:helpers :terminal :tasks :core :editor :fields :copy :delete :remote :layout :focus
-               :navigation :health :plan :edges :e2e :github]
+               :navigation :health :plan :edges :issues :e2e :github]
         regressions (vim.fn.globpath (.. dir :/regressions) :*.lua false true)]
     (table.sort regressions)
     (icollect [_ path (ipairs regressions) &into tests]

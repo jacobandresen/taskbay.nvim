@@ -192,4 +192,18 @@
     (T.case "a command in a directory that is gone says so"
       #(T.fails #(T.await #(core.run [:true] (.. T.temp :/gone))) "Directory is missing"))))
 
+(T.issue :not-compiled
+  (fn []
+    (T.case "a plugin that was not compiled says how, a compiled one nothing"
+      (fn []
+        (fn load [root]
+          (T.sh [vim.v.progpath :--headless :-u :NONE :-i :NONE :--cmd (.. "source " root :/plugin/taskbay.vim)
+                 "+redir! > said" "+silent messages" "+redir END" :+qa] T.temp)
+          (T.read_bytes (.. T.temp :/said)))
+        (T.write (.. T.temp :/bare/plugin/taskbay.vim) (vim.fn.readfile (.. T.plugin :/plugin/taskbay.vim)))
+        (let [text (load (.. T.temp :/bare))]
+          (assert (T.has text "build = \"make\"") text))
+        (let [text (load T.plugin)]
+          (assert (not (T.has text :taskbay)) text))))))
+
 (T.done "taskbay environment: Git variables, configuration, leftover processes, reboot, full disk")

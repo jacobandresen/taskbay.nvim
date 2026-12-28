@@ -12,7 +12,7 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ### Changed
 
-- The plugin and its tests are written in Fennel. The compiled Lua is not in the repository: **add `build = "make"` to the plugin spec**, or run `make` after each update. This needs the [Fennel](https://fennel-lang.org/setup) compiler (`fennel` 1.6.1 on your `PATH`) and Git 2.29 or newer; wei is fetched once. Options, keys, commands, task files and saved state are unchanged.
+- The plugin and its tests are written in Fennel. The compiled Lua is not in the repository: **add `build = "make"` to the plugin spec**, or run `make` after each update. This needs the [Fennel](https://fennel-lang.org/setup) compiler (`fennel` 1.6.1 on your `PATH`) and Git 2.29 or newer; wei is fetched once. A plugin that is not compiled says so at startup. Options, keys, commands, task files and saved state are unchanged.
 - snacks.nvim is no longer needed; remove it from the plugin's dependencies unless you use it yourself. The diff and import pickers and the confirmations are Taskbay's own windows: `/` searches the list instead of fuzzy filtering, and the preview is on the right. Confirmations no longer go through `vim.ui.select`.
 - The licence is GPL-2.0-only instead of MIT. Releases up to 0.5.0 stay MIT.
 

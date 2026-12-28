@@ -76,6 +76,37 @@
   (local bin (path-directory (.. T.temp :/bin)))
   (fn T.script [name command] (write-script (.. bin "/" name) command))
 
+  ;; The offline GitHub CLI (tests/fixtures/gh_stub.py) on the PATH, seeded with issues (as gh
+  ;; issue view --json returns them). calls(verb?) returns the argv of every gh call, or only of
+  ;; "issue <verb>".
+  (fn T.gh [?issues]
+    (let [here dir
+          dir (.. T.temp :/gh)
+          issues-file (.. dir :/issues.json)
+          log (.. dir :/calls.jsonl)
+          seeded (collect [_ issue (ipairs (or ?issues []))] (tostring issue.number) issue)]
+      (vim.fn.delete dir :rf)
+      (vim.fn.mkdir dir :p)
+      (vim.fn.writefile [(vim.json.encode {:issues (if (next seeded) seeded (vim.empty_dict))})]
+                        issues-file)
+      (T.script :gh (.. "GH_STUB_DIR=" (vim.fn.shellescape dir) " exec python3 "
+                        (vim.fn.shellescape (.. here :/fixtures/gh_stub.py)) " \"$@\""))
+      {: dir
+       ;; Change the issues as someone on GitHub would: f gets them by number (a string).
+       :change (fn [f]
+                 (let [data (vim.json.decode (read-bytes issues-file))]
+                   (f data.issues)
+                   (vim.fn.writefile [(vim.json.encode data)] issues-file)))
+       :issue (fn [number]
+                (let [data (vim.json.decode (table.concat (vim.fn.readfile issues-file) "\n"))]
+                  (. data.issues (tostring number))))
+       :calls (fn [?verb]
+                (icollect [_ line (ipairs (if (= 1 (vim.fn.filereadable log))
+                                              (vim.fn.readfile log)
+                                              []))]
+                  (let [{: argv} (vim.json.decode line)]
+                    (when (or (not ?verb) (= ?verb (. argv 2))) argv))))}))
+
   ;; Repositories --------------------------------------------------------------------------------
 
   ;; A new Git repository in T.temp/<name>: files (path -> lines) committed as the first commit on

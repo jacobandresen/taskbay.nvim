@@ -5,6 +5,7 @@ It keeps issues in a JSON file and accepts only the commands, flags and JSON fie
 that the real gh (2.105) accepts, so a call the real CLI would reject fails here too.
 Every call is appended to calls.jsonl next to the state file.
 """
+import csv
 import json
 import os
 import sys
@@ -75,6 +76,11 @@ def fields(flags, known):
 
 def one(flags, name):
     return flags.get(name, [None])[-1]
+
+
+def names_in(flags, name):
+    """The names given with a repeatable flag, whose values gh splits as CSV."""
+    return [value for text in flags.get(name, []) for value in next(csv.reader([text]))]
 
 
 def read_state():
@@ -164,15 +170,20 @@ def main():
             print(json.dumps({k: issue.get(k) for k in fields(flags, ISSUE_FIELDS)}))
             return
         if command == ("issue", "edit"):
+            for name in names_in(flags, "--add-label"):
+                if name in state.get("missing_labels", []):
+                    fail("failed to update issue: '%s' not found" % name)
             if one(flags, "--title") is not None:
                 issue["title"] = one(flags, "--title")
             if body is not None:
                 issue["body"] = body
             names = [label["name"] for label in issue["labels"]]
-            names = [n for n in names if n not in flags.get("--remove-label", [])] + flags.get("--add-label", [])
+            names = [n for n in names if n not in names_in(flags, "--remove-label")]
+            names += names_in(flags, "--add-label")
             issue["labels"] = [{"name": n} for n in names]
             logins = [a["login"] for a in issue["assignees"]]
-            logins = [n for n in logins if n not in flags.get("--remove-assignee", [])] + flags.get("--add-assignee", [])
+            logins = [n for n in logins if n not in names_in(flags, "--remove-assignee")]
+            logins += names_in(flags, "--add-assignee")
             issue["assignees"] = [{"login": n} for n in logins]
             if "--remove-milestone" in flags:
                 issue["milestone"] = None
