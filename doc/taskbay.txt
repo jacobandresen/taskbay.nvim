@@ -23,8 +23,13 @@ or in a repository nested inside another, it waits: its keys and commands say
 what is missing ("Taskbay requires an active Git repository."), and it
 starts as soon as you |:cd| into a repository or open one of its files.
 
-Requirements: Neovim 0.12+, Git, snacks.nvim, and a coding agent (the default
-driver runs pi). gh is optional, for the GitHub integration.
+Requirements: Neovim 0.12+, Git 2.29+, make, the Fennel compiler (1.6.1,
+"fennel" on your PATH) and a coding agent (the default driver runs pi). gh is
+optional, for the GitHub integration.
+
+Installing fetches wei once and compiles the plugin: give your
+plugin manager "make" as the build step, or run it in the plugin's directory
+after each update.
 
 ==============================================================================
 2. AGENT GUIDELINES                                       *taskbay-guidelines*
@@ -71,6 +76,11 @@ resolved files with "git add" and press m again.
 At most "max_agents" agents run at once; further tasks are prepared.
 Press p in the panel when a slot is free.
 
+A task whose "blocked-by" field names unfinished tasks, or that is named in
+their "blocks" field, shows as blocked until it has run, and starting it in the
+panel only warns; once those are finished or closed it is ready. Its agent is
+told about these tasks: title, whether finished, and task file.
+
 ==============================================================================
 4. KEYS                                                         *taskbay-keys*
 
@@ -99,6 +109,7 @@ In the panel (? lists the keys):
   d               diff (falls back to recorded base when worktree is clean)
   v / f           task text / fields
   X               delete the task, its worktree, branch and session
+  P               plan the open tasks (|:TaskbayPlan|)
   n r [ ] q       new task / refresh / pages / close
   e / I / S       export / import / sync all issues (integration on)
 
@@ -112,20 +123,21 @@ the main checkout (or in a worktree of your own opened there). Its agent stays
 hidden at startup until F6 or Space a p; with "startup_agent" = true it shows
 beside your file, the cursor in its input. Closed, it opens
 again first. The tabline marks Taskbay's tabs (the main tab names its
-checkout and branch); other tabs are dim and named by their file. Snacks file
-explorers stay scoped to their own tab's checkout across tab switches and
-worktree renames. |:q| in the last window beside an agent closes the agent
-too. Finishing a task reloads the main checkout's buffers (and refreshes open
-explorers) of merged files; unsaved edits are kept and a file the merge
-removed is reported.
+checkout and branch); other tabs are dim and named by their file.
+|:q| in the last window beside an agent closes the agent too. Finishing a
+task reloads the main checkout's buffers of merged files; unsaved edits are
+kept and a file the merge removed is reported.
 
 In a task buffer: |:write| saves, Tab flips to its fields, Space a e asks the
 task's agent to revise the text, Space a P publishes a tracker draft.
 
+In both pickers |/| searches the list, Ctrl-d and Ctrl-u scroll the preview,
+and q or Escape closes.
+
 In the diff picker: Enter opens the file, Ctrl-g switches working/base scope,
 Ctrl-r refreshes.
 
-In the import picker: Enter imports selected issues (Tab selects multiple),
+In the import picker: Enter imports the marked issues (Tab marks one),
 Ctrl-o opens a draft, Ctrl-s searches, Ctrl-a filters assigned to you,
 Ctrl-t toggles all/open issues, Ctrl-l loads more.
 
@@ -137,6 +149,27 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
 
 :TaskbayNew [title]                                              *:TaskbayNew*
     Write a new task; with a title, create it at once.
+
+:TaskbayPlan [milestone]                                        *:TaskbayPlan*
+    Plan the open local tasks (all, or a milestone's) as lines of wei
+    (https://github.com/aklt/wei). Every change is written to the tasks: >
+        (A) (3) Foundation task +v0.3 _1
+        (B) (5) Storage task +v0.3 #1 _2
+<
+    line order  kept in .tasks/NNN.json: O and a line's key, S-Up, S-Down, S
+    (A)-(C)     the labels P1-P3: V and the letter
+    (0)-(9)     estimate, kept in .tasks/NNN.json: V and the digit
+    +name       milestone, spaces as "_": E
+    #n          blocked by task n: E; G selects a task's prerequisites
+    x           closed, after confirmation: D
+    0-9 a-z and Space select lines, A adds a task, U and R undo and redo, F
+    selects by text, P yanks the lines, ? lists all keys and Q closes. E opens
+    the lines in a window; |:write| applies them. Titles are edited in the
+    task's text; title words that wei would read as something else show in
+    quotes. #n and _n are the task's number in base 36 (task 10 is _a).
+    In a new task, a word in quotes stays a word: "#3". Tasks changed elsewhere
+    meanwhile are shown again, without your last change.
+    At most 36 tasks are shown; plan one milestone when there are more.
 
 :TaskbayImport[!] [number|url]                                *:TaskbayImport*
     Import an issue (by number or URL) as a local task without duplicating an
@@ -166,7 +199,7 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     Stop all agents and quit, after confirmation.
 
 :checkhealth taskbay                                          *taskbay-health*
-    Check Neovim, Git, snacks.nvim, the options, the state directory, the
+    Check Neovim, Git, the options, the state directory, the
     agent and (with the integration on) the gh login.
 
 ==============================================================================
@@ -175,8 +208,8 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
 >lua
   require("taskbay").setup({
     max_agents = 3,          -- live agents at once
-    agent = "pi",            -- taskbay/agents/<agent>.lua
-    remote = "github",       -- taskbay/remotes/<remote>.lua
+    agent = "pi",            -- module taskbay.agents.<agent>
+    remote = "github",       -- module taskbay.remotes.<remote>
     remote_enabled = false,  -- tracker integration off until enabled
     finish_mode = "ask",     -- "local", "pr", or "ask" (PR when enabled)
     finish_check = nil,      -- shell command that must pass before a merge/PR
@@ -225,13 +258,17 @@ require("taskbay").statusline()                         *taskbay.statusline()*
 require("taskbay").review()                                 *taskbay.review()*
     The changed-files picker of the current task, else of the repository.
 
+require("taskbay").plan([milestone [, on_output]])            *taskbay.plan()*
+    |:TaskbayPlan|. on_output, a function, gets the lines that P prints
+    instead of having them yanked.
+
 ==============================================================================
 8. DRIVERS                                                   *taskbay-drivers*
 
 The agent and the issue tracker are driver modules: taskbay.agents.<name>
 (pi ships) and taskbay.remotes.<name> (GitHub ships). The header comments of
-lua/taskbay/agents/pi.lua and lua/taskbay/remotes/github.lua describe their
+fnl/taskbay/agents/pi.fnl and fnl/taskbay/remotes/github.fnl describe their
 interfaces, the status file an agent reports through and the normalised issue
-shape.
+shape. A driver can be written in Fennel or Lua.
 
  vim:tw=78:ts=8:ft=help:norl:

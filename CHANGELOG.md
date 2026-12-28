@@ -4,6 +4,38 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Added
+
+- `:TaskbayPlan [milestone]`, `P` in the panel and `require("taskbay").plan()`: order, prioritise, estimate, link and close the open tasks as [wei](https://github.com/aklt/wei) lines. Every change is written to the tasks ([#36](https://github.com/jacobandresen/taskbay.nvim/issues/36)).
+- The panel marks tasks with prerequisites (`blocked-by`, or `blocks` on the other task) as blocked or ready until they have run. Starting a blocked one only warns.
+- An agent's first prompt lists its task's prerequisites: title, whether finished, and task file.
+
+### Changed
+
+- The plugin and its tests are written in Fennel. The compiled Lua is not in the repository: **add `build = "make"` to the plugin spec**, or run `make` after each update. This needs the [Fennel](https://fennel-lang.org/setup) compiler (`fennel` 1.6.1 on your `PATH`) and Git 2.29 or newer; wei is fetched once. Options, keys, commands, task files and saved state are unchanged.
+- snacks.nvim is no longer needed; remove it from the plugin's dependencies unless you use it yourself. The diff and import pickers and the confirmations are Taskbay's own windows: `/` searches the list instead of fuzzy filtering, and the preview is on the right. Confirmations no longer go through `vim.ui.select`.
+- The licence is GPL-2.0-only instead of MIT. Releases up to 0.5.0 stay MIT.
+
+### Fixed
+
+- Several editors, or several tasks finished at once, no longer collide: merges into one checkout wait for each other instead of leaving it half-merged, editors that start the same task share its worktree instead of making two, and a task deleted in another editor is forgotten instead of having its row delete the next task with its number.
+- An editor killed while it renamed a worktree no longer leaves a task that cannot be started, finished or deleted.
+- After a reboot, an old lock no longer makes a task look as if it runs in another editor because some other program has its process number.
+- An agent that exits while nothing can be saved (a full disk) counts as stopped and gives its lock back.
+- `finish_check` and `worktree_setup` end with their command, not with the last process it left in the background.
+- In an editor started by Git, `GIT_DIR` and the like no longer point Taskbay's Git commands at another repository.
+- Git and ssh cannot ask for a password over Neovim's screen; they fail with their message.
+- With `rerere.autoUpdate`, finishing shows a conflict Git has a recorded resolution for instead of failing each time.
+- Deleting a task whose worktree is gone leaves other missing worktrees (on an unmounted drive, say) registered. Starting a task whose worktree and saved state are both gone uses its branch again.
+- A pull request gets its `Closes #1` when the task mentions `#12`, or `#1` without closing it. A sync no longer overwrites a pull request opened meanwhile.
+- Byte order marks inside a task's text are kept, so a sync does not take them for local edits.
+- Fields: a label with a comma is one label (in quotes), and line breaks, unknown states and nulls in `.tasks/NNN.json` no longer keep it from opening. Labels with commas or quotes reach GitHub whole.
+- Task tabs open in repositories with a line break in their path, and a damaged saved record no longer breaks the panel.
+
+### Removed
+
+- Snacks file explorers are no longer kept on their tab's checkout, moved with a renamed worktree or refreshed after a merge.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

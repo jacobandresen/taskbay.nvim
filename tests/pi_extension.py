@@ -49,7 +49,7 @@ class PiExtensionTest(unittest.TestCase):
         for choice, dirty in [("1", "no"), ("2", "yes"), ("2", "task")]:
             with self.subTest(choice=choice, dirty=dirty), tempfile.TemporaryDirectory(prefix="pi-exit-test-") as directory:
                 result = subprocess.run(
-                    ["nvim", "--headless", "-u", "NONE", "-i", "NONE", "-l", str(Path(__file__).resolve().parent / "exit.lua")],
+                    ["nvim", "--headless", "-u", "NONE", "-i", "NONE", "-l", str(Path(__file__).resolve().parents[1] / ".build/tests/exit.lua")],
                     env={**os.environ, "TASKBAY_EXIT_TEST_DIR": directory, "TASKBAY_EXIT_CHOICE": choice, "TASKBAY_EXIT_DIRTY": dirty},
                     cwd=directory, capture_output=True, text=True, timeout=10,
                 )
