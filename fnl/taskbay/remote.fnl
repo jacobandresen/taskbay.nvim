@@ -18,9 +18,9 @@
   (let [imported {}
         dir (.. root :/.tasks)]
     (when (vim.uv.fs_stat dir)
-      (each [name kind (vim.fs.dir dir)]
-        (let [id (and (or (= :file kind) (= :link kind)) (tonumber (or (name:match "^(%d+)%.json$") "")))
-              origin (and id (tasks.valid_id id) (origin-of (.. dir "/" name)))]
+      (each [name (vim.fs.dir dir)]
+        (let [id (tonumber (name:match "^(%d+)%.json$"))
+              origin (and (tasks.valid_id id) (origin-of (.. dir "/" name)))]
           (when origin
             (when (not (. imported origin)) (tset imported origin []))
             (table.insert (. imported origin) id)))))
@@ -47,7 +47,7 @@
       (vim.list_extend lines [(.. "> " (table.concat facts "  ·  ")) ""]))
     (vim.list_extend lines
                      (if (and issue.body (not= "" (vim.trim issue.body)))
-                         (vim.split issue.body "\n" {:plain true})
+                         (vim.split issue.body "\n")
                          ["_No description._"]))))
 
 (fn picker-title [repo remote items ?query limit opts]
@@ -119,11 +119,10 @@
 ;; Import remote issues as local tasks without starting agents.
 (fn M.import_picker [?repository ?query ?limit ?opts]
   (when (core.require_remote)
-    (let [root (if ?repository ?repository.root (core.root))
-          limit (or ?limit 50)
+    (let [limit (or ?limit 50)
           opts (or ?opts {})]
       (core.task (fn []
-                   (let [repo (or ?repository (tracker-repo root))
+                   (let [repo (or ?repository (tracker-repo (core.root)))
                          remote (tasks.driver repo)
                          items (tasks.list repo ?query limit opts)
                          imported (imported-map repo.root)]
@@ -174,7 +173,6 @@
             (tset synced key (. remote key)))))
     (set meta.origin origin)
     (set meta.synced_fields synced)
-    (set meta.relations (or meta.relations {}))
     (set meta.synced {:title issue.title :body (or issue.body "")})
     (set meta.details (editor.details issue))
     (set meta.issue issue.raw) ; the tracker's verbatim data; the fields above are editable views
@@ -217,10 +215,10 @@
             (.. "\n\nSkipping already imported: " (table.concat notes ", "))
             ""))))
 
-(fn import-fresh [repo root local-repo fresh skipped]
+(fn import-fresh [repo local-repo fresh skipped]
   (let [fetched (icollect [_ item (ipairs fresh)]
                   {:number item.number
-                   :issue (or item._detail (tasks.get (issue-target repo item.number root)))})
+                   :issue (or item._detail (tasks.get (issue-target repo item.number repo.root)))})
         title (. (tasks.driver repo) :title)]
     (when (core.confirm "Import as local task" (import-prompt repo title fetched skipped local-repo))
       (let [last (accumulate [_last nil _ {: number : issue} (ipairs fetched)]
@@ -233,16 +231,15 @@
                        (: "Imported %d %s issues as local tasks" :format (length fetched) title)))))))
 
 (fn import-now [repo items]
-  (let [root (or repo.root (and (. items 1) (. items 1 :path)) (core.root))
-        local-repo (core.repository root :local)
+  (let [local-repo (core.repository repo.root :local)
         (fresh skipped) (unique-items repo items (imported-map local-repo.root))]
     (if (= 0 (length fresh))
         (already-imported local-repo skipped)
-        (import-fresh repo root local-repo fresh skipped))))
+        (import-fresh repo local-repo fresh skipped))))
 
 (fn reload-synced-buffer [old-path target]
   (let [buf (core.find_buffer old-path)]
-    (when (and (<= 0 buf) (vim.api.nvim_buf_is_loaded buf))
+    (when (vim.api.nvim_buf_is_loaded buf)
       (let [new-path (tasks.file target)]
         (assert (editor.quietly buf
                                 (fn []
@@ -281,7 +278,7 @@
     (var conflict fields-conflict)
     (when (differs? existing)
       (let [buf (core.find_buffer existing.url)
-            dirty (and (<= 0 buf) (vim.api.nvim_buf_is_loaded buf) (. vim.bo buf :modified))
+            dirty (and (vim.api.nvim_buf_is_loaded buf) (. vim.bo buf :modified))
             synced (synced-text old-meta)
             edited (or (not synced) (not= existing.title synced.title)
                        (not= (or existing.body "") synced.body))]
@@ -357,7 +354,6 @@
       (core.info (: "Syncing %d %s %s..." :format total remote.title noun))
       (let [result (sync-items repo local-repo items imported)
             prs (core.sync_prs repo)]
-        (core.changed)
         (report-sync remote result prs.merged)))))
 
 ;; Sync remote issues (all states by default) into local .tasks/ without duplicating existing ones.
@@ -374,7 +370,8 @@
                          items (tasks.list repo nil 1000 {: state :full true})]
                      (if (= 0 (length items))
                          (sync-without-issues repo remote)
-                         (sync-listed repo remote items))))))))
+                         (sync-listed repo remote items))
+                     (core.changed)))))))
 
 (fn M.import_issues [repo items]
   (copy-task #(import-now repo items)))
@@ -384,8 +381,8 @@
   (let [text (vim.trim (tostring spec))
         number (text:match "^#?(%d+)$")
         (host slug url-number tail) (text:match "^https?://([^/]+)/([^/]+/[^/]+)/issues/(%d+)(.*)$")]
-    (when (not (or number (and host (or (= "" tail) (tail:match "^[/#?]")))))
-      (error (.. "Enter a positive issue number or " (. (core.remote) :title) " issue URL") 0))
+    (assert (or number (and host (or (= "" tail) (tail:match "^[/#?]"))))
+            (.. "Enter a positive issue number or " (. (core.remote) :title) " issue URL"))
     (let [id (tonumber (or number url-number))
           _ (assert (tasks.valid_id id) "Enter a positive issue number")
           repo (tracker-repo root)]
@@ -406,7 +403,7 @@
                      (let [(repo number) (resolve-target ?number root)]
                        (import-now repo [{: number}]))))
         (and current (not= :local current.source))
-        (copy-task #(import-now {:source current.source :repo current.repo :host current.host}
+        (copy-task #(import-now {:source current.source :repo current.repo :host current.host :root current.path}
                                 [current]))
         (M.import_picker))))
 
@@ -415,7 +412,7 @@
     ;; A task that already has an origin keeps that link.
     (when (not meta.origin)
       (set meta.origin (tasks.identity created))
-      (set meta.synced {:title task.title :body (or task.body "")})
+      (set meta.synced {:title task.title :body task.body})
       ;; The new issue has none of the local fields: they are local edits, not to be synced away.
       (set meta.synced_fields {:labels [] :assignees [] :state :open})
       (tasks.set_meta target meta))))
@@ -435,7 +432,7 @@
   (let [target ?target
         repo (tracker-repo (or target.task_root target.root))
         buf (core.find_buffer (tasks.file target))]
-    (when (and (<= 0 buf) (vim.api.nvim_buf_is_loaded buf))
+    (when (vim.api.nvim_buf_is_loaded buf)
       (editor.save buf))
     (let [task (tasks.get target)]
       (when (core.confirm (.. "Create " (. (core.remote) :title) " issue") (export-prompt target repo))

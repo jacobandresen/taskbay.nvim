@@ -43,9 +43,6 @@
 
 ;; Name buf after path (a literal path) without making its old name the alternate file.
 (fn M.rename_buffer [buf path]
-  (let [existing (M.find_buffer path)]
-    (when (and (<= 0 existing) (not= existing buf) (not (vim.api.nvim_buf_is_loaded existing)))
-      (vim.api.nvim_buf_delete existing {:force true})))
   (vim.api.nvim_buf_call buf #(vim.cmd (.. "silent keepalt file " (vim.fn.fnameescape path)))))
 
 ;; A task's short reference: "repo/3" for a local task, "repo#3" for an issue; short drops the
@@ -166,6 +163,8 @@
 (fn M.clean [text]
   (pick-values 1 (: (tostring (or text "")) :gsub "[%z\1-\31\127]" " ")))
 
+(fn filled [?text] (when (not= "" ?text) ?text))
+
 ;; err without the "…/lua/taskbay/x.lua:12: " position assert and error put in front.
 (fn M.plain_error [err]
   (pick-values 1 (: (tostring err) :gsub "^[^\n]-/lua/taskbay/[%w_/]+%.lua:%d+: " "")))
@@ -196,11 +195,7 @@
     (start (fn [value] (vim.schedule #(resume thread value))))
     (coroutine.yield)))
 
-(fn M.sleep [ms]
-  (let [thread (coroutine.running)]
-    (vim.defer_fn #(resume thread) ms)
-    (coroutine.yield)
-    nil))
+(fn M.sleep [ms] (await #(vim.defer_fn $ ms)))
 
 ;; Polls done() every 50 ms, at most tries (default 600) times; true once it holds.
 (fn wait-until [done ?tries]
@@ -208,8 +203,8 @@
         (or (done) (do (M.sleep 50) false)))
       (done)))
 
-;; timeout (ms, default 30 s) kills a hung command; commands that change repositories get longer:
-;; a pre-commit hook or a large checkout killed half-way leaves locks and partial state behind.
+;; ms that commands which change repositories get (others 30 s): a pre-commit hook or a large checkout
+;; killed half-way leaves partial state behind.
 (set M.long 600000)
 
 ;; Set in an editor that Git started (for a commit message) or that works on a bare dotfiles
@@ -226,17 +221,29 @@
       (if ok result (error result 0)))))
 
 ;; Detached from the terminal, and told so: Git and ssh fail rather than ask for a password over
-;; Neovim's screen.
+;; Neovim's screen. Past its timeout a command ends with all it started, politely first: Git then
+;; removes its locks.
 (fn M.run [argv cwd ?optional ?stdin ?timeout]
   (assert (coroutine.running) "Taskbay commands must run inside task()")
   (assert (or (not cwd) (uv.fs_stat cwd)) (.. "Directory is missing: " (tostring cwd)))
-  (let [opts {: cwd :timeout (or ?timeout 30000) :stdin ?stdin :detach true :env {:GIT_TERMINAL_PROMPT :0}}
-        result (await (fn [done] (M.outside_git #(vim.system argv opts done))))]
-    (when (and (not= 0 result.code) (not ?optional))
-      (error (: "%s failed (%d): %s" :format (. argv 1) result.code
-                (vim.trim (or result.stderr result.stdout "")))
-             0))
-    result))
+  (let [opts {: cwd :stdin ?stdin :detach true :env {:GIT_TERMINAL_PROMPT :0}}]
+    (var (timer signal) nil)
+    (fn start [done]
+      (let [{: pid} (M.outside_git #(vim.system argv opts done))]
+        (set timer (assert (uv.new_timer)))
+        (timer:start (or ?timeout 30000) 2000
+                     (fn []
+                       (set signal (if signal :sigkill :sigterm))
+                       (uv.kill (- pid) signal)))))
+    (let [result (await start)]
+      (timer:close)
+      ;; A process that was killed (for its memory, say) has code 0, but did not succeed.
+      (set result.code (if signal 124 (not= 0 result.signal) (+ 128 result.signal) result.code))
+      (when (and (not= 0 result.code) (not ?optional))
+        (error (: "%s failed (%d): %s" :format (. argv 1) result.code
+                  (vim.trim (or (filled result.stderr) result.stdout)))
+               0))
+      result)))
 
 ;; A prompt's first line is the title of the menu; the rest shows above the choices.
 (fn M.choose [items prompt]
@@ -250,13 +257,25 @@
 (fn M.input [prompt ?default]
   (await #(vim.ui.input {: prompt :default ?default} $)))
 
-(fn git-with [?timeout]
-  (fn [root ...]
-    (. (M.run (vim.list_extend [:git :--no-pager] [...]) root false nil ?timeout) :stdout)))
+(fn git [root ...]
+  (. (M.run (vim.list_extend [:git :--no-pager] [...]) root) :stdout))
 
-(local git (git-with))
-(local git-long (git-with M.long))
 (set M.git git)
+
+;; Runs argv for at most M.long; returns its code and the end of its output. That goes to a file: a
+;; pipe stays open, and the command unfinished, for as long as a process it left in the background (a
+;; hook's daemon) runs.
+(fn run-long [argv cwd]
+  (let [log (vim.fn.tempname)
+        {: code} (M.run (vim.list_extend [:sh :-c "exec >\"$0\" 2>&1; exec \"$@\"" log] argv) cwd true
+                        nil M.long)
+        written (if (uv.fs_stat log) (vim.fn.readfile log "" -200) [])]
+    (uv.fs_unlink log)
+    (values code (vim.trim (pick-values 1 (: (table.concat written "\n") :gsub "\27%[[%d;?]*%a" ""))))))
+
+(fn git-long [root ...]
+  (case (run-long [:git ...] root)
+    (where (code output) (not= 0 code)) (error (: "git failed (%d): %s" :format code output) 0)))
 
 (fn git-ok? [root ...]
   (= 0 (. (M.run (vim.list_extend [:git] [...]) root true) :code)))
@@ -266,21 +285,13 @@
 
 ;; Runs a shell command from the settings in the task's worktree, with the main checkout in
 ;; $TASKBAY_ROOT. Returns nil when it passes, else why it failed and the last lines of its output.
-;; The output goes to a file: a pipe stays open, and the command unfinished, for as long as a process
-;; it left in the background runs.
 (fn shell [command workspace]
   (let [root (or (M.checkout_of workspace) "")
-        log (vim.fn.tempname)
-        result (M.run [:env (.. :TASKBAY_ROOT= root) :sh :-c (.. "exec >\"$0\" 2>&1\n" command) log]
-                      workspace.path true nil M.long)
-        written (if (uv.fs_stat log) (vim.fn.readfile log "" -200) [])]
-    (uv.fs_unlink log)
-    (when (not= 0 result.code)
-      (let [output (pick-values 1 (: (table.concat written "\n") :gsub "\27%[[%d;?]*%a" ""))
-            lines (vim.split (vim.trim output) "\r?\n")
+        (code output) (run-long [:env (.. :TASKBAY_ROOT= root) :sh :-c command] workspace.path)]
+    (when (not= 0 code)
+      (let [lines (vim.split output "\r?\n")
             tail (vim.tbl_map M.clean (vim.list_slice lines (math.max 1 (- (length lines) 14))))]
-        (values (if (= 124 result.code) "timed out" (.. "exit code " result.code))
-                (table.concat tail "\n"))))))
+        (values (if (= 124 code) "timed out" (.. "exit code " code)) (table.concat tail "\n"))))))
 
 (fn M.real [path]
   (case (uv.fs_realpath path)
@@ -288,7 +299,6 @@
     (_ err) (let [parent (vim.fs.dirname path)]
               (assert (not (uv.fs_lstat path))
                       (.. "Cannot resolve path " path ": " (tostring err)))
-              (assert (and parent (not= parent path)) (.. "Cannot resolve path: " path))
               (vim.fs.joinpath (M.real parent) (vim.fs.basename path)))))
 
 ;; Whether the name (as given, not resolved) is root or below it.
@@ -305,7 +315,7 @@
 
 ;; The task of a tab (default: the current one).
 (fn M.current [?tab]
-  (. M.workspaces (or (. vim.t (or ?tab 0) :taskbay_workspace) "")))
+  (. M.workspaces (. vim.t (or ?tab 0) :taskbay_workspace)))
 
 ;; The task whose text or issue draft the current buffer holds.
 (fn M.buffer_target []
@@ -353,16 +363,17 @@
 ;; Where an agent outside task tabs works for root: the main checkout instead of a task's worktree,
 ;; else root itself (the main checkout, or a worktree of the user's own).
 (fn M.home [root]
-  (or (accumulate [home nil _ workspace (pairs M.workspaces) &until home]
-        (case (pcall M.inside root workspace.path)
-          (true true) (or (M.main_checkout workspace.common) root)))
+  (or (case (pcall M.real root)
+        (true path) (accumulate [home nil _ workspace (pairs M.workspaces) &until home]
+                      (when (under? path workspace.path) ; saved resolved
+                        (or (M.main_checkout workspace.common) root))))
       root))
 
 ;; Git's trimmed output in dir, waited for (not long: the editor stands still): for redraws and checks
 ;; outside task(). nil when it fails; raises when git cannot run at all.
 (fn git-now [dir ...]
   (let [argv [:git :-C dir ...]
-        result (: (M.outside_git #(vim.system argv {:text true})) :wait 5000)]
+        result (: (M.outside_git #(vim.system argv)) :wait 5000)]
     (when (= 0 result.code) (vim.trim result.stdout))))
 
 ;; The branch the HEAD file of a main checkout names; nil when only Git can tell.
@@ -427,9 +438,8 @@
 
 ;; What of an overlong word goes on this line: a path breaks after a "/".
 (fn word-head [word width]
-  (let [head (vim.fn.strcharpart word 0 width)
-        slash (head:match ".*()/")]
-    (if (and slash (< 1 slash)) (head:sub 1 slash) head)))
+  (let [head (vim.fn.printf "%.*S" width word)]
+    (head:sub 1 (or (head:match ".+()/") -1))))
 
 ;; text hard-wrapped to fit a notification: notifiers may draw them unwrapped and at most 40%
 ;; of the editor wide, so long lines would be cut off on small screens. Paths too long for a
@@ -438,7 +448,7 @@
   (let [width (math.max 20 (- (math.floor (* vim.o.columns 0.4)) 2))
         fits? #(<= (vim.fn.strdisplaywidth $) width)
         out []]
-    (each [_ paragraph (ipairs (vim.split text "\n" {:plain true}))]
+    (each [_ paragraph (ipairs (vim.split text "\n"))]
       (var line "")
       (each [word (paragraph:gmatch "%S+")]
         (var rest word)
@@ -478,11 +488,11 @@
                 (table.concat (vim.list_slice here 1 4) ", ") (if (< 4 count) ", …" "")
                 ").\n:cd into the one to work on."))))
 
-;; Taskbay works in one unambiguous Git repository: the working tree around path (default:
-;; M.root()) that is not nested inside another. Returns its root, or nil and a friendly
-;; message saying what is missing and what to do about it.
-(fn M.scope [?path]
-  (let [path (or ?path (case (pcall M.root) (true root) root) (vim.fn.getcwd))]
+;; Taskbay works in one unambiguous Git repository: the working tree around M.root() that is not
+;; nested inside another. Returns its root, or nil and a friendly message saying what is missing and
+;; what to do about it.
+(fn M.scope []
+  (let [path (or (case (pcall M.root) (true root) root) (vim.fn.getcwd))]
     (case (pcall toplevel path)
       false (values nil "Taskbay requires Git.\nThe git command was not found on your PATH.")
       (true nil) (values nil (no-repository-hint path))
@@ -503,10 +513,11 @@
            (file:close)
            data)))
 
-;; A text file without its last newline and byte order mark. Not readfile(): that drops the mark's
-;; bytes anywhere in the text.
+;; A text file without its last newline, byte order mark and, when its first line has one, Windows
+;; line endings. Not readfile(): that drops the mark's bytes anywhere in the text.
 (fn M.read [path]
   (let [data (assert (read-bytes path) (.. "Cannot read " path))
+        data (if (data:find "^[^\n]*\r\n") (data:gsub "\r\n" "\n") data)
         marked (= "\239\187\191" (data:sub 1 3))]
     (data:sub (if marked 4 1) (if (= "\n" (data:sub -1)) -2 -1))))
 
@@ -519,7 +530,7 @@
 ;; and is replaced instead of blocking every later attempt.
 (fn M.exclusive [path]
   (let [(fd err name) (uv.fs_open path :wx 384)]
-    (if (or fd (not= :EEXIST name))
+    (if (not= :EEXIST name)
         (values fd err)
         (let [stat (uv.fs_stat path)]
           (if (or (not stat) (<= (- (os.time) stat.mtime.sec) 10))
@@ -618,10 +629,11 @@
 
 (fn merge-disk [workspace]
   (let [disk (stored (.. (directory workspace) :/workspace.json))]
-    (when (and disk (valid-workspace? workspace.id disk))
+    (when (valid-workspace? workspace.id disk)
       (let [base (or (. known workspace.id) {})]
         (each [_ field (ipairs session-fields)]
-          (when (and (= (. workspace field) (. base field)) (not= (. disk field) (. base field)))
+          (when (and (vim.deep_equal (. workspace field) (. base field))
+                     (not (vim.deep_equal (. disk field) (. base field)))) ; pr is a table
             (tset workspace field (. disk field))))
         (tset known workspace.id disk)))))
 
@@ -638,13 +650,13 @@
       (each [field (pairs (vim.tbl_extend :error required-fields optional-fields))]
         (tset data field (. workspace field)))
       (M.write (.. (directory workspace) :/workspace.json) (vim.json.encode data))
-      ;; a fresh table of plain values: nothing else holds it
-      (tset known workspace.id (vim.deepcopy data)))))
+      ;; not copied: a workspace's pr is replaced, never changed
+      (tset known workspace.id data))))
 
 ;; Loads the record at path, if it can be read, as the workspace name.
 (fn load-workspace [name path]
   (let [data (stored path)]
-    (if (and data (valid-workspace? name data))
+    (if (valid-workspace? name data)
         (do
           (tset known name (vim.deepcopy data))
           (set data.title (M.clean data.title)) ; shown as one buffer line
@@ -669,7 +681,6 @@
           (do
             (set current {:path (M.real (field:sub 10))})
             (table.insert entries current))
-          (not current) nil
           (vim.startswith field "branch ")
           (set current.branch (pick-values 1 (: (field:sub 8) :gsub "^refs/heads/" "")))
           (vim.startswith field :locked)
@@ -707,7 +718,7 @@
     (let [name (faccumulate [found nil n 1 100 &until found]
                  (let [name (if (= 1 n) stem (.. stem "-" n))]
                    (when (free? (.. parent "/" name) (tasks.branch target name)) name)))]
-      (when (not name) (error (.. "No free worktree name for " stem) 0))
+      (assert name (.. "No free worktree name for " stem))
       (values (.. parent "/" name) (tasks.branch target name)))))
 
 ;; Unique per conversation: pi reopens an existing session with the same id, and a workspace id
@@ -737,7 +748,6 @@
 
 (fn close-watcher [job]
   (when (and job.watcher (not (job.watcher:is_closing)))
-    (job.watcher:stop)
     (job.watcher:close)))
 
 (local preparing {})
@@ -784,7 +794,7 @@
                (assert reuse (.. "Branch is already checked out at " attached.path))
                (assert (not attached.locked) (.. "Worktree is locked: " attached.path))
                (assert-unclaimed repo attached.path attached.branch)
-               (values attached.path attached.branch false))
+               (values attached.path attached.branch))
     _ (let [owned (unattached-branch repo.root target)
             _ (assert (or (not owned) reuse) (.. "Branch already exists: " (tostring owned)))
             (path branch) (free-name repo.root (tasks.worktrees_dir repo) target repo.common nil owned)]
@@ -816,7 +826,7 @@
                      : branch
                      :base_ref ref
                      :base_sha sha
-                     :setup_pending (if (and new? (. (M.settings) :worktree_setup)) true)}]
+                     :setup_pending new?}]
       (set workspace.session (session-name workspace))
       (M.save workspace)
       (tset M.workspaces id workspace)
@@ -846,7 +856,6 @@
 (fn M.prepare [repo issue ref ?reuse ?base-sha]
   (M.load)
   (tasks.enabled repo)
-  (assert (tasks.valid_id issue.number) "Invalid issue number")
   (let [local? (= :local repo.source)
         target {:source repo.source
                 :host repo.host
@@ -935,8 +944,7 @@
 (fn tab-lines [workspace]
   (let [hint (fn [key text] (: "%-12s %s" :format (M.key key) text))
         lines [(.. "# " (M.ref workspace) ": " workspace.title) ""]]
-    (when (and workspace.url (not= "" workspace.url))
-      (vim.list_extend lines [workspace.url ""]))
+    (case (filled workspace.url) url (vim.list_extend lines [url ""]))
     (vim.list_extend lines
                      [(hint :panel :Tasks)
                       (hint :agent (.. "Agent (" (M.key :toggle)
@@ -984,8 +992,7 @@
 
 (fn alive? [pid]
   (and (= :number (type pid)) (< 0 pid)
-       (let [(result err) (uv.kill pid 0)]
-         (or (not= nil result) (not (: (tostring err) :find :ESRCH 1 true))))))
+       (not= :ESRCH (select 3 (uv.kill pid 0)))))
 
 ;; Whether the process that path, an owner.json, names runs. After a reboot another program may have
 ;; its number.
@@ -1005,19 +1012,19 @@
   (case (owner-of path)
     owner (and (= :number (type owner.pid)) (not (runs? path owner.pid))
                (or (not owner.job_pid) (not (runs? path owner.job_pid))))
-    _ (case (uv.fs_stat path)
-        stat (< 5 (- (os.time) stat.mtime.sec))
-        _ false)))
+    _ (let [stat (uv.fs_stat path)] (and stat (< 5 (- (os.time) stat.mtime.sec))))))
 
 (fn owner-path [workspace] (.. (directory workspace) :/owner.json))
 
 ;; The lock appears with its content in one step: written to a temporary file, then linked into
-;; place. The link fails when owner.json exists, like an exclusive create.
+;; place. The link fails when owner.json exists, like an exclusive create, which has to do where the
+;; filesystem has no hard links.
 (fn acquire [path run]
-  (let [temporary (write-temporary path (vim.json.encode {: token : run :pid (vim.fn.getpid)}))
-        linked (uv.fs_link temporary path)]
+  (let [data (vim.json.encode {: token : run :pid (vim.fn.getpid)})
+        temporary (write-temporary path data)
+        (linked _ code) (uv.fs_link temporary path)]
     (uv.fs_unlink temporary)
-    (not= nil linked)))
+    (or (= true linked) (and (not= :EEXIST code) (= true (pcall M.write_whole path data :wx))))))
 
 (fn recover-lock [path run]
   (M.with_lock (.. path :.recovery) "Another editor is recovering this workspace: "
@@ -1058,11 +1065,16 @@
 
 (fn M.unlock [workspace] (release (owner-path workspace)))
 
+;; Announced once for all changes until Neovim gets to it: opening the panel refreshes every task.
+(var announcing false)
 (fn M.changed []
-  (vim.api.nvim_exec_autocmds :User {:pattern :TaskbayChanged :modeline false})
-  (vim.cmd.redrawstatus)
-  (vim.cmd.redrawtabline)
-  nil)
+  (when (not announcing)
+    (set announcing true)
+    (vim.schedule (fn []
+                    (set announcing false)
+                    (vim.api.nvim_exec_autocmds :User {:pattern :TaskbayChanged :modeline false})
+                    (vim.cmd.redrawstatus)
+                    (vim.cmd.redrawtabline)))))
 
 ;; A full disk or a read-only state directory is reported; the agent's lifecycle goes on.
 (fn try [workspace work]
@@ -1087,10 +1099,8 @@
 ;; In the worktree (also through a symlink): the reported session is the task's. Elsewhere (pi's
 ;; /resume opened another directory's session) only the activity counts; the task keeps its session.
 (fn own-session? [workspace job data]
-  (let [own (or (= workspace.path data.cwd)
-                (case (pcall M.real data.cwd)
-                  (true path) (= workspace.path path)
-                  _ false))]
+  (let [(_ cwd) (pcall M.real data.cwd)
+        own (= workspace.path cwd)]
     (when (and (not own) (not job.foreign_session))
       (M.warn (.. (tasks.label workspace)
                   "'s agent switched to a session outside its worktree; resuming the task "
@@ -1172,7 +1182,6 @@
         target (if (and beside (pcall vim.api.nvim_win_set_buf beside buf)) beside
                    (vim.api.nvim_open_win buf false {:split :left : win}))]
     (vim.api.nvim_win_set_buf win agent)
-    (tset (. vim.w win) :taskbay_agent agent)
     (when focused
       (vim.api.nvim_set_current_win target)
       (vim.cmd.stopinsert))))
@@ -1225,7 +1234,7 @@
 
 ;; Identifies the task text an agent was given, to notice later edits.
 (fn M.task_hash [task]
-  (vim.fn.sha256 (.. (or task.title "") "\0" (or task.body ""))))
+  (vim.fn.sha256 (.. task.title "\0" task.body)))
 
 (fn unchecked-section [task]
   (let [items (tasks.unchecked task 3)]
@@ -1234,14 +1243,11 @@
         "")))
 
 (fn update-summary [workspace task]
-  (let [body (or task.body "")]
-    (if (<= (vim.fn.strchars body) 1500) body
-        ;; whole characters: the paste must stay valid UTF-8
-        (.. (vim.fn.strcharpart body 0 1500)
-            (if (= :local workspace.source)
-                (.. "\n\n... (truncated; read " (tasks.file workspace) " if needed)")
-                "\n\n... (truncated)")
-            (unchecked-section task)))))
+  (if (<= (vim.fn.strchars task.body) 1500) task.body
+      ;; whole characters: the paste must stay valid UTF-8
+      (.. (vim.fn.strcharpart task.body 0 1500)
+          "\n\n... (truncated; read " (tasks.file workspace) " if needed)"
+          (unchecked-section task))))
 
 (fn send-update [workspace task]
   (let [text (.. "The task description was updated. Updated task:\n\n# " task.title "\n\n"
@@ -1273,17 +1279,18 @@
         false
         (do
           (when ?submit
-            (vim.defer_fn #(when (= job (M.live_job workspace)) (send "\r")) 150))
+            ;; A question that came up meanwhile is the user's to answer.
+            (vim.defer_fn #(when (not (M.prompting job)) (send "\r")) 150))
           true))))
 
-(fn task-prompt [workspace ?issue agent]
-  (let [body (or (and ?issue ?issue.body) "")
+(fn task-prompt [workspace issue agent]
+  (let [body (or issue.body "")
         resumed (< 0 (or workspace.restarts 0))
-        multi-step (or resumed (< 1 (length (tasks.unchecked (or ?issue {}) 2))))
+        multi-step (or resumed (< 1 (length (tasks.unchecked issue 2))))
         parts [(: "# %s: %s" :format (tasks.label workspace) workspace.title)]
         add #(table.insert parts $)]
     (assert (<= (length body) 100000) "Task body is too large; provide bounded task context manually")
-    (when (and workspace.url (not= "" workspace.url)) (add workspace.url))
+    (case (filled workspace.url) url (add url))
     (when (not= "" body) (add body))
     (add (.. "## Workspace\n- Worktree (repo root): " workspace.path
              "\n- Branch: " workspace.branch
@@ -1306,8 +1313,8 @@
 
 ;; A rename in progress (it yields on git) finishes before the worktree is used.
 (fn settle-rename [workspace]
-  (when (not (wait-until #(not workspace.renaming)))
-    (error (.. (tasks.label workspace) "'s worktree rename did not finish; try again") 0)))
+  (assert (wait-until #(not workspace.renaming))
+          (.. (tasks.label workspace) "'s worktree rename did not finish; try again")))
 
 ;; Calls read when the status file changes, polling it: the system's inotify limits can be used up.
 (fn poll-status [job status-file read]
@@ -1319,12 +1326,8 @@
                          (vim.schedule_wrap (fn []
                                               (let [stat (and (not job.exited)
                                                               (uv.fs_stat status-file))
-                                                    key (and stat
-                                                             (table.concat [stat.mtime.sec
-                                                                            stat.mtime.nsec
-                                                                            stat.ino
-                                                                            stat.size]
-                                                                           "."))]
+                                                    key (and stat (.. stat.ino "." stat.mtime.sec "."
+                                                                      stat.mtime.nsec))]
                                                 (when (and key (not= key seen))
                                                   (set seen key)
                                                   (read))))))
@@ -1345,7 +1348,7 @@
           (set job.watcher watcher)
           true)
         (do
-          (when (and watcher (not (watcher:is_closing))) (watcher:close))
+          (when watcher (watcher:close))
           ;; No file watcher: poll the status file instead.
           (case (poll-status job status-file read)
             true true
@@ -1439,10 +1442,10 @@
 
 ;; The task as it reads now, when it changed since the agent of a started local task got it.
 (fn changed-task [workspace]
-  (when (and workspace.started (= :local workspace.source))
+  (when (and workspace.started workspace.task_sha) ; local tasks have a hash
     ;; The agent edits the task file (its checklist): one it left malformed must not block resuming.
     (case (pcall tasks.get workspace)
-      (true task) (when (and workspace.task_sha (not= workspace.task_sha (M.task_hash task))) task)
+      (true task) (when (not= workspace.task_sha (M.task_hash task)) task)
       (_ err) (do
                 (M.warn (.. (tasks.label workspace)
                             "'s task file cannot be read, so no task update is sent: "
@@ -1464,23 +1467,20 @@
 ;; Take the workspace's lock for run; false when the start was called off meanwhile.
 (fn claim-run [workspace run]
   (assert (not (at-limit?)) "Agent limit reached while preparing; workspace kept for later")
-  ;; Taskbay quit, or the task was stopped, while the start waited on Git.
   (assert (not M.quitting) "Taskbay is quitting; no agent starts")
-  (if workspace.stop_pending false
+  (M.lock workspace run)
+  ;; A stop wins while the start waits: on Git, or for the lock to recover an abandoned owner.
+  (if (or workspace.stop_pending M.quitting)
       (do
-        (M.lock workspace run)
-        ;; The lock may have asked to recover an abandoned owner; a stop meanwhile still wins.
-        (if (or workspace.stop_pending M.quitting)
-            (do
-              (M.unlock workspace)
-              false)
-            (do
-              (when (at-limit?)
-                (M.unlock workspace)
-                (error "Agent limit reached during ownership recovery; workspace kept for later" 0))
-              ;; Owned now: earlier runs' files are spent.
-              (remove-spent-files workspace run)
-              true)))))
+        (M.unlock workspace)
+        false)
+      (do
+        (when (at-limit?)
+          (M.unlock workspace)
+          (error "Agent limit reached during ownership recovery; workspace kept for later" 0))
+        ;; Owned now: earlier runs' files are spent.
+        (remove-spent-files workspace run)
+        true)))
 
 (fn agent-exited [workspace job status-file prompted code]
   ;; A last snapshot may not have been read yet (events coalesce, polling lags).
@@ -1568,9 +1568,8 @@
           (< (uv.now) deadline) (vim.defer_fn ready 100)))
     (when (or ?moved ?note ?update) (ready))))
 
-(fn start-agent [workspace ?issue ?note]
-  (when (not= :restart (. (or workspace.busy {}) :name))
-    (merge-disk workspace)) ; another editor may have run it
+(fn start-agent [workspace ?note]
+  (merge-disk workspace) ; another editor may have run it
   (assert (not (at-limit?))
           (.. "Agent limit reached; stop a task from " (M.key :panel) " before starting another"))
   (let [agent (M.agent)]
@@ -1578,7 +1577,7 @@
     (when workspace.setup_pending (setup-worktree workspace))
     (check-session workspace agent)
     (let [fresh (not workspace.started)
-          issue (if (and fresh (or (not ?issue) (= nil ?issue.body))) (tasks.get workspace) ?issue)
+          issue (when fresh (tasks.get workspace))
           update (changed-task workspace)]
       (when (and fresh (= :local workspace.source))
         (set workspace.title (M.clean issue.title))
@@ -1605,13 +1604,13 @@
               nil)))))))
 
 ;; note: text the agent gets once it is ready, before any task update.
-(fn M.start [workspace ?issue ?note]
+(fn M.start [workspace ?note]
   (assert (not M.quitting) "Taskbay is quitting; no agent starts")
   (settle-rename workspace)
   (M.validate workspace)
   (if (M.live_job workspace)
       (M.show workspace)
-      (start-agent workspace ?issue ?note)))
+      (start-agent workspace ?note)))
 
 ;; Stop a running agent and yield until it has exited. Finishing, restarting and
 ;; deleting all need the agent's terminal down first; worktree changes survive.
@@ -1621,12 +1620,9 @@
   (assert (wait-until #job.exited 100)
           (.. "The agent did not stop; inspect its terminal" (or ?what-next ""))))
 
-(fn external? [workspace]
-  (and (not (M.live_job workspace)) (owned-elsewhere? workspace)))
-
 (fn assert-not-external [workspace action]
   (settle-rename workspace)
-  (assert (not (external? workspace))
+  (assert (not (owned-elsewhere? workspace))
           (.. "Another Neovim runs " (tasks.label workspace) "'s agent; " action " it there")))
 
 ;; Stop the running agent to restart it; false when the user cancels, or when a second restart
@@ -1678,7 +1674,7 @@
                  (values (directory-key (.. root "/" name)) true))]
     (each [_ buf (ipairs (vim.api.nvim_list_bufs))]
       (let [name (vim.api.nvim_buf_get_name buf)]
-        (when (and (vim.api.nvim_buf_is_loaded buf) (= "" (. vim.bo buf :buftype)) (not= "" name)
+        (when (and (vim.api.nvim_buf_is_loaded buf) (= "" (. vim.bo buf :buftype))
                    (. merged (directory-key name)))
           (reload-buffer buf name))))))
 
@@ -1702,7 +1698,7 @@
         (assert (M.paste workspace note true)
                 "The agent is busy with a question; answer it in its terminal first")
         (M.show workspace))
-      (M.start workspace nil note)))
+      (M.start workspace note)))
 
 (fn undo-merge [workspace]
   (let [before (head-commit workspace.path)
@@ -1738,15 +1734,12 @@
         (let [before (head-commit path)
               message (.. "Merge " primary.branch " into " workspace.branch)
               ;; rerere.autoUpdate would mark conflicts resolved, unseen, and still stop the merge
-              result (M.run [:git :merge :--ff :--no-rerere-autoupdate :-m message commit] path true nil
-                            M.long)
-              files (if (= 0 result.code) [] (unmerged workspace))]
-          (when (and (not= 0 result.code) (= 0 (length files)))
+              (code output) (run-long [:git :merge :--ff :--no-rerere-autoupdate :-m message commit] path)
+              files (if (= 0 code) [] (unmerged workspace))]
+          (when (and (not= 0 code) (= 0 (length files)))
             ;; nothing to resolve: a hook refused it, say
             (M.run [:git :merge :--abort] path true)
-            (error (: "Cannot merge %s into %s: %s" :format primary.branch workspace.branch
-                      (vim.trim (.. result.stderr "\n" result.stdout)))
-                   0))
+            (error (: "Cannot merge %s into %s: %s" :format primary.branch workspace.branch output) 0))
           (reload-since path before)
           files))))
 
@@ -1768,7 +1761,9 @@
                                       "Fix the cause in this worktree, run the check again and report the result. Do not commit.")
                                   :format reason command output)))
                   (= anyway choice))
-                _ true))
+                ;; What lands is what was checked: a formatter's changes are reviewed and committed first.
+                _ (assert (git-ok? workspace.path :diff :--quiet :--no-ext-diff :--ignore-submodules=dirty :HEAD)
+                          "The check changed files of the task; review them and finish again")))
     _ true))
 
 (fn count-or-fail [path]
@@ -1806,7 +1801,7 @@
   (let [commits (git primary.path :rev-list :--first-parent :--parents :--end-of-options
                      (.. before ".." workspace.branch) "--")
         oldest (: (vim.trim commits) :match "[^\n]*$")]
-    (or (= "" oldest) (= before (. (vim.split oldest " ") 2)))))
+    (= before (. (vim.split oldest " ") 2))))
 
 ;; Merge workspace.branch, which already holds the destination's commit before, into the primary
 ;; checkout's current branch.
@@ -1832,8 +1827,6 @@
     (M.info (.. (tasks.label workspace) verb ": " workspace.branch " -> " primary.branch " in "
                 primary-label))))
 
-(fn filled [?text] (when (and ?text (not= "" ?text)) ?text))
-
 (fn tracked-remote [path branch]
   (filled (git-now path :config :--get (.. :branch. branch :.remote))))
 
@@ -1841,18 +1834,14 @@
 (fn push-remote [workspace primary]
   (or (tracked-remote workspace.path workspace.branch)
       (tracked-remote primary.path primary.branch)
-      (let [names (vim.split (or (git-now primary.path :remote) "") "\n"
-                             {:plain true :trimempty true})]
-        (assert (< 0 (length names)) (.. "No Git remote configured to push " workspace.branch))
+      ;; (pr-target found one)
+      (let [names (vim.split (git-now primary.path :remote) "\n")]
         (if (vim.tbl_contains names :origin) :origin (. names 1)))))
 
 (fn open-pr [workspace remote repo]
-  (let [recorded (and (= :table (type workspace.pr)) (= :number (type workspace.pr.number))
-                      remote.pr_status
-                      (case (pcall remote.pr_status repo workspace.pr.number)
-                        (where (true status) status (= :open status.state)) status))
-        pr (or recorded (and remote.find_pr (remote.find_pr repo workspace.branch)))]
-    (when (and pr (= :open pr.state)) pr)))
+  (or (case (pcall #(remote.pr_status repo workspace.pr.number))
+        (where (true status) (= :open status.state)) status)
+      (and remote.find_pr (remote.find_pr repo workspace.branch))))
 
 ;; body with the line that closes the issue the task was imported from. Origins are
 ;; "<host>/<owner>/<repo>#<number>" (tasks.identity). GitHub closes "#N" in the PR's own
@@ -1860,7 +1849,7 @@
 (fn closing-body [workspace repo body]
   (let [origin (case (pcall tasks.get_meta workspace)
                  (true meta) (M.text meta.origin))
-        (host issue-repo number) (: (or origin "") :match "^([^/]+)/([^#]+)#(%d+)$")]
+        (host issue-repo number) (: (or origin "") :match "^([^/]+)/([%w._-]+/[%w._-]+)#(%d+)$")]
     (if (not= host repo.host) body
         (let [ref (.. (if (= issue-repo repo.repo) "" issue-repo) "#" number)
               closes (vim.regex (.. "\\v\\c<(close[sd]?|fix(e[sd])?|resolve[sd]?):? +\\V" ref "\\v\\d@!"))]
@@ -1872,7 +1861,7 @@
     (remote.create_pr repo
                       {:head workspace.branch
                        :base primary.branch
-                       :title (or (filled task.title) (tasks.label workspace))
+                       :title (or task.title (tasks.label workspace))
                        :body (closing-body workspace repo (or task.body ""))})))
 
 ;; Push workspace.branch and open (or update) a Pull Request on GitHub for review and merge.
@@ -1907,12 +1896,11 @@
     (let [remote (M.remote)
           (ok repo) (when (and settings.remote_enabled remote.create_pr
                                (filled (git-now primary.path :remote)))
-                      (pcall remote.repository primary.path))
-          available (and ok repo repo.repo)]
+                      (pcall remote.repository primary.path))]
       (when (= :pr settings.finish_mode)
         (assert settings.remote_enabled "GitHub integration is disabled; enable it before finishing via PR")
-        (assert available "No GitHub repository available to open a PR"))
-      (when available (values remote repo)))))
+        (assert ok "No GitHub repository available to open a PR"))
+      (when ok (values remote repo)))))
 
 (fn finish-message [workspace primary primary-label running count settings ?repo]
   (.. "Finish " (tasks.label workspace) "\n\n"
@@ -1934,13 +1922,13 @@
 ;; in its worktree, run the check, and either merge locally or push and open a GitHub PR for review.
 ;; A human decision from the panel (m); agents never merge.
 (fn M.finish [workspace]
+  (assert (= :local workspace.source) "Only local tasks are finished this way")
   (assert-not-external workspace :finish)
   (M.validate workspace)
-  (assert (= :local workspace.source) "Only local tasks are finished this way")
   (let [job (M.live_job workspace)
         ;; The primary checkout is the main worktree (listed first), never another task's worktree.
         primary (. (M.worktrees workspace.path) 1)
-        _ (assert (and primary (not= primary.path workspace.path))
+        _ (assert (not= primary.path workspace.path)
                   "The task runs in the main checkout; finish it there by hand")
         _ (assert primary.branch "No checked-out branch in the primary worktree to merge into")
         count (count-or-fail workspace.path)
@@ -1990,9 +1978,8 @@
       (each [_ workspace (ipairs (vim.tbl_values M.workspaces))]
         (let [(ok in-repo) (pcall M.inside (or workspace.task_root workspace.path) repo.root)
               pr workspace.pr]
-          (when (and ok in-repo (= :table (type pr)) (= :open pr.state) (= :number (type pr.number)))
+          (when (and ok in-repo pr (= :open pr.state))
             (sync workspace pr)))))
-    (when (< 0 (+ counts.merged counts.closed)) (M.changed))
     counts))
 
 (fn starting? [workspace]
@@ -2013,7 +2000,6 @@
           job (M.stop_wait workspace job)
           _ (M.stop workspace))
         (close-tabs workspace)
-        (M.changed)
         true)))
 
 (fn M.stop [workspace]
@@ -2064,9 +2050,7 @@
       (assert (not (modified? buf)) message))
     (each [_ tab (ipairs (tabs-of workspace))]
       (each [_ win (ipairs (vim.api.nvim_tabpage_list_wins tab))]
-        (let [options (. vim.bo (vim.api.nvim_win_get_buf win))]
-          ;; The agent's own terminal goes with the task.
-          (assert (or (= :terminal options.buftype) (not options.modified)) message))))))
+        (assert (not (modified? (vim.api.nvim_win_get_buf win))) message)))))
 
 (fn remove-worktree [workspace root missing]
   (if missing
@@ -2079,7 +2063,7 @@
     ;; Optional: the branch may be gone already. One that stays would be adopted, with its commits,
     ;; by a later task with this number: say so.
     (when (and (not= 0 removed.code) (branch-exists? root workspace.branch))
-      (M.warn (.. "Kept branch " workspace.branch ": " (vim.trim (or removed.stderr ""))
+      (M.warn (.. "Kept branch " workspace.branch ": " (vim.trim removed.stderr)
                   "; delete it by hand before a new task takes number " workspace.number)))))
 
 ;; The worktree, branch, task file and saved state.
@@ -2162,8 +2146,8 @@
   ;; From here no agent starts: a restart or start still waiting would outlive the quit. The
   ;; agents are listed again, as one may have started while the dialog was open.
   (set M.quitting true)
-  (each [id job (pairs M.jobs)]
-    (when (and (not job.exited) (. M.workspaces id)) (M.stop (. M.workspaces id))))
+  (each [id (pairs M.jobs)]
+    (case (. M.workspaces id) workspace (M.stop workspace)))
   (let [stopped (vim.wait 4000 #(= 0 (M.live)) 20)]
     (set M.quitting false)
     (assert stopped (.. "Agents are still stopping; inspect " (M.key :panel) " before quitting"))))
@@ -2193,7 +2177,7 @@
 (fn M.status [workspace]
   (let [job (. M.jobs workspace.id)
         stopped (or (not job) job.exited)]
-    (or (and stopped (or (and workspace.finished :finished) (and (external? workspace) :external)
+    (or (and stopped (or (and workspace.finished :finished) (and (owned-elsewhere? workspace) :external)
                          (pr-status workspace)))
         (if (not job)
             (if (not (uv.fs_stat workspace.path)) :missing
@@ -2279,8 +2263,8 @@
     (when (and file (uv.fs_stat file))
       (let [raw (assert (read-bytes file) (.. "Cannot read " file))
             newline (raw:find "\n" 1 true)
-            (ok header) (pcall vim.json.decode (if newline (raw:sub 1 (- newline 1)) raw))]
-        (when (and ok (= :table (type header)) (= :session header.type) (= :string (type header.cwd)))
+            (_ header) (pcall vim.json.decode (if newline (raw:sub 1 (- newline 1)) raw))]
+        (when (and (= :table (type header)) (= :session header.type))
           (case (pcall M.real header.cwd)
             (where (true cwd) (= old-path cwd))
             (do
@@ -2313,7 +2297,7 @@
     ;; reload it rather than overwrite the agent's work.
     (let [options (. vim.bo buf)
           lines (vim.api.nvim_buf_get_lines buf 0 -1 false)
-          text (.. (table.concat lines "\n") (if (and options.eol (< 0 (length lines))) "\n" ""))]
+          text (.. (table.concat lines "\n") (if options.eol "\n" ""))]
       (if (and (= text (read-bytes target)) (= :unix options.fileformat))
           (vim.cmd "silent noautocmd write!")
           options.modified
@@ -2337,12 +2321,11 @@
   (M.info (.. "Moved " (tasks.label workspace) "'s worktree to " workspace.path)))
 
 (fn move-worktree [root old-path path old-branch branch]
-  (when (not= branch old-branch) (git root :branch :-m old-branch branch))
+  (git root :branch :-m old-branch branch) ; also when only the path changes
   (when (not= path old-path)
     (case (pcall git-long root :worktree :move old-path path)
       (false err) (do
-                    (when (not= branch old-branch)
-                      (M.run [:git :branch :-m branch old-branch] root true))
+                    (M.run [:git :branch :-m branch old-branch] root true)
                     (error err 0)))))
 
 (fn rename-worktree [workspace busy?]
@@ -2376,7 +2359,7 @@
 (fn misnamed? [workspace]
   (let [parent (vim.fs.basename (vim.fs.dirname workspace.path))]
     (and (parent:find "%-worktrees$") (uv.fs_stat workspace.path)
-         (not (M.live_job workspace)) (not (external? workspace))
+         (not (owned-elsewhere? workspace))
          ;; Named after the task already: no Git needed. Every panel, tab switch and focus refreshes.
          (let [stem (tasks.stem workspace)]
            (not (and (= stem (vim.fs.basename workspace.path))
@@ -2391,15 +2374,13 @@
                 (or workspace.busy workspace.deleted (M.live_job workspace)
                     (accumulate [found false _ buf (ipairs (file-buffers old-path)) &until found]
                       (modified? buf))))]
-    (when (and (not renaming) (not workspace.busy) (not workspace.deleted) (misnamed? workspace)
-               (not (busy?)))
+    (when (and (not renaming) (not (busy?)) (misnamed? workspace))
       ;; Set before any yielding Git call (validate, worktrees) so start/finish/delete wait for it.
       (set renaming true)
       (set workspace.renaming true)
       (let [(ok err) (pcall M.claimed workspace.id (tasks.label workspace) #(rename-worktree workspace busy?))]
         (set renaming false)
         (set workspace.renaming nil)
-        (M.changed)
         (when (not ok)
           (M.warn (.. "Cannot rename " (tasks.label workspace) "'s worktree: " (tostring err))))))))
 
@@ -2544,8 +2525,7 @@
       (when (not job.exited)
         (vim.fn.jobstop job.channel)
         (table.insert stopping id))
-      (close-watcher job)
-      (when job.exited (pcall M.unlock (. M.workspaces id))))
+      (close-watcher job))
     ;; Agents stopped here release their locks once they are gone, so the next session does not
     ;; find them owned; one that outlives the wait keeps its lock (start offers recovery).
     (let [channels (vim.tbl_map #(. M.jobs $ :channel) stopping)

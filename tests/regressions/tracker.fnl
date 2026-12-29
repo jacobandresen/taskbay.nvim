@@ -381,6 +381,11 @@
         (T.fails #(finish-pr empty) "No commits on")
         (assert (tab-valid? empty-tab) "Empty PR refusal must keep tab open")
 
+        ;; The base switched while the dialog was open: nothing is pushed.
+        (T.choose [{:match :Finish :before #(T.git root :switch :-qc :elsewhere) :answer open-pr}])
+        (T.fails #(finish empty) "PR base branch changed; expected main, found elsewhere")
+        (T.git root :switch :-q :main)
+
         ;; 2. Cross-repo issue origin produces "Closes other/repo#99".
         (local cross (T.prepare repository "Cross repo link"))
         (set-origin cross "github.com/other/repo#99")
@@ -391,6 +396,19 @@
         (finish-pr cross)
         (let [body (pr-body cross.pr.number)]
           (assert (body:find "Closes other/repo#99" 1 true) body))
+        (local bare (T.prepare repository "No text"))
+        (set-origin bare "github.com/other/repo#98")
+        (tasks.update bare bare.title "")
+        (core.open bare)
+        (T.write (.. bare.path :/bare.txt) [:bare])
+        (finish-pr bare)
+        (assert (vim.startswith (pr-body bare.pr.number) "Closes other/repo#98") (pr-body bare.pr.number))
+        ;; An origin that is no issue's (a hand-edited sidecar) closes nothing.
+        (local odd (T.prepare repository "Odd origin"))
+        (set-origin odd "github.com/other/re\\%po#99")
+        (T.write (.. odd.path :/odd.txt) [:odd])
+        (finish-pr odd)
+        (assert (not (: (pr-body odd.pr.number) :find :Closes 1 true)) (pr-body odd.pr.number))
 
         ;; 3. A diverged remote branch (non-fast-forward push) reports an actionable error and keeps
         ;; the tab open. Another clone advances the remote branch.
@@ -417,7 +435,11 @@
         (local ws (T.prepare repository "Original PR branch"))
         (core.open ws)
         (T.write (.. ws.path :/u.txt) [:1])
+        (var seen nil)
+        (local restore (T.stub core :changed #(set seen (?. ws :pr :state))))
         (finish-pr ws)
+        (restore)
+        (assert (= :open seen) "The panel shows the task in review")
         (local {: number} ws.pr)
         (local old-branch ws.branch)
         (assert (pushed? old-branch) "Branch must be pushed to upstream")
@@ -454,8 +476,11 @@
           (tset gh.prs (tostring ws.pr.number) :state :MERGED)
           (write-gh gh))
         (set T.messages [])
-        (remote.sync_issues)
-        (assert (vim.wait 3000 #(T.notified :merged) 20) (table.concat T.messages "\n"))
+        (var told false)
+        (let [restore (T.stub core :changed #(set told ws.finished))]
+          (remote.sync_issues)
+          (assert (vim.wait 3000 #(and told (T.notified :merged)) 20) (T.said))
+          (restore))
         (assert (and ws.finished (= :merged ws.pr.state) (= :finished (core.status ws))))))
 
     (T.case "hardening: fork PRs, other-host issues, PR lookup by branch, and untracked remotes"
@@ -489,6 +514,10 @@
                    (assert (not (: (pr-body own) :find :Closes 1 true)) (pr-body own))
 
                    ;; Without a saved PR number, finishing again finds the task's own PR by branch name.
+                   ;; Nothing is tracked and there are two remotes: push goes to origin.
+                   (T.git root :remote :rename :upstream :origin)
+                   (T.git root :remote :add :backup :/nowhere)
+                   (T.git root :branch :--unset-upstream ws.branch)
                    (set ws.pr nil)
                    (core.save ws)
                    (core.open ws)
@@ -497,6 +526,7 @@
                      (finish-pr ws)
                      (assert (and (= own ws.pr.number) (= before (pr-count))) (vim.inspect ws.pr))))))
         (: (vim.system [:git :-C root :remote :rename :upstream :origin]) :wait)
+        (: (vim.system [:git :-C root :remote :remove :backup]) :wait)
         (: (vim.system [:git :-C root :branch :--set-upstream-to :origin/main :main]) :wait)
         (assert ok err)))))
 

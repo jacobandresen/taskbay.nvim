@@ -29,7 +29,8 @@
               (assert (= expected created.number)
                       (.. "Expected ID " expected ", got " created.number))
               (assert (and (= 3 (length listed)) (= nil problems))
-                      (vim.inspect problems)))))))
+                      (vim.inspect problems))
+              (assert (= created.number (. listed 3 :number)) "Tasks are listed by number"))))))
 
     (T.case "numbers held by a workspace are not reused"
       (fn []
@@ -204,6 +205,44 @@
           (assert (T.notified "renamed to 001-new-title.md meanwhile") (T.said))
           (assert (pcall tasks.create repository "Another task") "New tasks must still be created"))))
 
+    (T.case "a rename never replaces a file that has the new name already"
+      (fn []
+        (let [target (tasks.create repository "Name wanted twice")
+              path (tasks.file target)
+              other (path:gsub "name%-wanted%-twice" :taken)]
+          (T.write path ["# Taken" "" :mine])
+          (T.write other ["# Taken" "" :theirs])
+          (each [_ stub (ipairs [vim.uv.fs_link #(values nil "EPERM: operation not permitted" :EPERM)])]
+            (let [restore (T.stub vim.uv :fs_link stub)]
+              (T.fails #(tasks.rename target) "already exists")
+              (restore)))
+          (assert (and (T.has (T.read_bytes path) :mine) (T.has (T.read_bytes other) :theirs)))
+          (each [_ name (ipairs [path other])] (vim.fn.delete name)))))
+
+    (T.case "a buffer that cannot follow its renamed file says so"
+      (fn []
+        (let [target (tasks.create repository "Cannot follow")
+              restore (T.stub core :rename_buffer #(error "no such luck"))]
+          (open-task target)
+          (vim.api.nvim_buf_set_lines 0 0 1 false ["# Cannot follow it"])
+          (vim.cmd "silent write")
+          (assert (vim.wait 3000 #(T.notified "Cannot save renamed task file") 10) (T.said))
+          (restore)
+          (vim.cmd "silent! %bwipeout!")
+          (tasks.delete target))))
+
+    (T.case "a task whose file was deleted is saved to a new one"
+      (fn []
+        (let [target (tasks.create repository "Deleted meanwhile")
+              path (tasks.file target)]
+          (set target.task_root repository.root)
+          (open-task target)
+          (vim.fn.delete path)
+          (vim.api.nvim_buf_set_lines 0 2 -1 false [:Back])
+          (vim.cmd "silent write")
+          (assert (= path (vim.api.nvim_buf_get_name 0)))
+          (assert (= :Back (. (tasks.get target) :body))))))
+
     (T.case "a task file cut short by a failed write leaves nothing behind"
       (fn []
         (let [write vim.uv.fs_write
@@ -232,5 +271,28 @@
         (T.write (.. repository.root :/.tasks/090-marked.md) [(.. mark "# Marked") "" :Body])
         (let [task (store.get (store.local_target repository 90))]
           (assert (and (= :Marked task.title) (= :Body task.body)) (vim.inspect task)))))))
+
+(T.issue :line-endings
+  (fn []
+    (local repository (T.open_repository))
+
+    (T.case "a task file written on Windows is read, and keeps its line endings when edited"
+      (fn []
+        (let [path (.. repository.root :/.tasks/001-from-windows.md)]
+          (T.write path ["# From Windows\r" "\r" "- [x] one\r" "- [ ] two\r"])
+          (let [[task &as listed] (T.await #(tasks.list repository))]
+            (assert (= 1 (length listed)) (T.said))
+            (assert (= "- [x] one\n- [ ] two" (. (tasks.get task) :body)))
+            (assert (vim.deep_equal {:done 1 :total 2} (tasks.actions (tasks.get task))))
+            (editor.open task)
+            (assert (vim.wait 3000 #(not= nil vim.b.taskbay_task) 10) (T.said))
+            (vim.api.nvim_buf_set_lines 0 0 1 false ["# Renamed"])
+            (vim.cmd "silent write")
+            (let [renamed (.. repository.root :/.tasks/001-renamed.md)]
+              (assert (vim.wait 3000 #(= renamed (vim.api.nvim_buf_get_name 0)) 10) (T.said))
+              (assert (= "# Renamed\r\n\r\n- [x] one\r\n- [ ] two\r\n" (vim.fn.readblob renamed))))))))))
+
+(T.case "a title with a line break inside is no title"
+  #(T.fails #(tasks.parse ["# One\rtwo" "" ""]) "Keep '# Title'"))
 
 (T.done "regressions: task files (#3, #31, #32, #67, #79)")

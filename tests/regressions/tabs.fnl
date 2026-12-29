@@ -34,9 +34,12 @@
 
     (T.case "returning to the main tab restores its directory from a task's worktree"
       (fn []
+        (set LazyVim.root.cache {1 root})
         (core.open ws)
+        (assert (= nil (next LazyVim.root.cache)) "LazyVim finds each buffer's root again")
         (let [task-tab (current-tab)]
           (go-main)
+          (assert (= 0 (vim.fn.haslocaldir -1 0)) "The main tab follows :cd")
           (tcd ws.path)
           (go task-tab)
           (go-main)
@@ -75,6 +78,9 @@
         (assert (= root (core.real (core.root))) "core.root must stay on main checkout on main tab")
         (core.open ws)
         (assert (= ws.path (core.real (detected-root))) "Task tab detector returns worktree")
+        (vim.cmd (.. "tabnew " (vim.fn.fnameescape (.. ws.path :/task-only.txt))))
+        (assert (= nil (detected-root)) "In a tab of the user's own LazyVim finds the worktree itself")
+        (vim.cmd.tabclose)
         (go-main)
         (T.edit (.. root :/README.md))))
 
@@ -204,6 +210,22 @@
         (assert (: (ui.tabline) :find "repo main" 1 true)
                 "The main tab names the main checkout and its branch")))
 
+    (T.case "in a tab of the user's own a task's file belongs to its worktree, in the main tab not"
+      (fn []
+        (vim.cmd (.. "$tabnew " (vim.fn.fnameescape (.. workspace.path "/README.md"))))
+        (assert (= workspace.path (core.root)) (core.root))
+        (tcd workspace.path)
+        (vim.cmd.tabprevious)
+        (vim.cmd.tabnext)
+        (assert (= workspace.path (core.real (vim.fn.getcwd))) "Its directory is the user's")
+        (vim.cmd.tabclose)
+        (vim.api.nvim_set_current_tabpage (core.main_tab))
+        (T.edit (.. workspace.path "/README.md"))
+        (assert (= root (core.root)) (core.root))
+        (vim.cmd "enew | bwipeout #")
+        ;; A bare repository has no main checkout: the task keeps the one it was made in.
+        (assert (= :/work (core.checkout_of {:common :/bare.git :task_root :/work})))))
+
     (T.case "the main tab's agent works in the main checkout, also for a task's file"
       (fn []
         (vim.api.nvim_set_current_tabpage (core.main_tab))
@@ -226,15 +248,28 @@
         (vim.cmd.split (vim.fn.fnameescape (.. root "/new.txt")))
         (vim.api.nvim_buf_set_lines 0 0 -1 false ["typed, unsaved"])
         (local typed (vim.api.nvim_get_current_buf))
+        ;; Neither an edited file the merge leaves alone nor a plugin's buffer is touched.
+        (local [unrelated special]
+               (icollect [_ name (ipairs [:/unrelated.txt :/special.txt])]
+                 (let [buf (vim.api.nvim_create_buf true false)]
+                   (vim.api.nvim_buf_set_name buf (.. root name))
+                   (vim.api.nvim_buf_set_lines buf 0 -1 false [:kept])
+                   buf)))
+        (tset (. vim.bo special) :buftype :nofile)
+        (tset (. vim.bo special) :modified false)
         (vim.fn.writefile [:merged] (.. workspace.path "/README.md"))
         (vim.fn.writefile ["from the task"] (.. workspace.path "/new.txt"))
+        (vim.fn.writefile ["from the task"] (.. workspace.path "/special.txt"))
         (T.choose [{:match :Finish :answer "Commit and merge"}])
         (set T.messages [])
         (T.await #(core.finish workspace))
         (assert (vim.deep_equal (lines-of readme) [:merged]) "README must show the merge")
         (assert (= "typed, unsaved" (. (lines-of typed) 1)) "Unsaved edits must stay")
         (let [text (table.concat T.messages "\n")]
-          (assert (text:find "Kept unsaved changes in" 1 true) text))
+          (assert (text:find "Kept unsaved changes in" 1 true) text)
+          (assert (not (text:find "unrelated.txt" 1 true)) text))
+        (assert (vim.deep_equal [:kept] (lines-of special)))
+        (each [_ buf (ipairs [unrelated special])] (vim.api.nvim_buf_delete buf {:force true}))
         (tset (. vim.bo typed) :modified false)))
 
     (T.case "taskbay's tabs are marked; any other tab is dim and named by its file"
@@ -384,7 +419,7 @@
           (assert (and (= own (core.home own)) (: (ui.tabline) :find "own feature" 1 true))
                   (ui.tabline))
           (vim.fn.writefile ["gitdir: ../repo/.git/worktrees/own"] (.. own :/.git))
-          (cd (.. T.temp :/state))
+          (cd "/")
           (assert (= (core.common own) (.. root :/.git)) (tostring (core.common own)))
           (cd root)
           (tcd root))))

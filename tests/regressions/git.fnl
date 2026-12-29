@@ -77,6 +77,17 @@
         (assert (: (table.concat T.messages "\n") :find "Kept unsaved changes" 1 true)
                 "The user must be told")))
 
+    (T.case "a buffer that would write other line endings leaves the moved file alone"
+      (fn []
+        (local (workspace task) (T.prepare repository "Unix lines"))
+        (vim.cmd (.. "edit ++ff=dos " (vim.fn.fnameescape (.. workspace.path "/README.md"))))
+        (local before (T.read_bytes (.. workspace.path "/README.md")))
+        (retitle repository task "Still Unix lines")
+        (T.await #(core.refresh workspace))
+        (assert (workspace.path:find "still%-unix%-lines$") workspace.path)
+        (assert (= before (T.read_bytes (.. workspace.path "/README.md"))))
+        (vim.cmd "silent! bwipeout!")))
+
     (T.case "a failing buffer update during rename reports a warning and still updates other buffers"
       (fn []
         (local repo2 (T.create_repository :repo2 {:README.md ["# repo2"] :other.txt [:other]}))
@@ -129,6 +140,10 @@
         (let [(name spawned) (branch repo)]
           (assert (and (= name (T.git repo :rev-parse :--short :HEAD)) (= 2 spawned)) name))
         (assert (= 0 (select 2 (branch repo))) "Git's answer is kept")
+        (let [now (vim.uv.now)
+              restore (T.stub vim.uv :now #(+ now 5000))]
+          (assert (= 2 (select 2 (branch repo))) "but not for long")
+          (restore))
         (let [linked (.. T.temp :/linked)]
           (T.git repo :worktree :add :-q :-b :side linked)
           (assert (= :side (branch linked))))
@@ -166,7 +181,18 @@
         (refresh)
         (assert (= :1-second-title (vim.fs.basename workspace.path)) workspace.path)
         (assert (= :task/1-second-title (T.git workspace.path :branch :--show-current)))
-        (assert (= 1 (length (refresh))))))))
+        (assert (= 1 (length (refresh))))))
+
+    (T.case "a branch with another name is renamed where it is"
+      (fn []
+        (let [first (+ 1 (length T.messages))
+              old workspace.moved_from]
+          (set workspace.started (os.time))
+          (T.git workspace.path :branch :-m :task/older-name)
+          (set workspace.branch :task/older-name)
+          (refresh)
+          (assert (= :task/1-second-title workspace.branch (T.git workspace.path :branch :--show-current)))
+          (assert (and (= old workspace.moved_from) (not (T.notified :Moved first))) (T.said)))))))
 
 ;; #92: worktree_setup prepares each new worktree once, before its agent starts.
 (T.issue 92
@@ -177,8 +203,8 @@
 
     (T.case "a failed setup starts no agent and runs again on the next start"
       (fn []
-        (T.configure {:worktree_setup "echo no network; exit 3"})
         (local workspace (T.prepare repository :Setup))
+        (T.configure {:worktree_setup "echo no network; exit 3"}) ; also counts for a task prepared before
         (fn pending? [] (. (T.saved workspace) :setup_pending))
         (fn start-and-stop [check]
           (let [job (T.start workspace)]
@@ -187,6 +213,7 @@
         (assert (pending?))
         (T.fails (fn [] (T.await #(core.start workspace))) "Worktree setup failed (exit code 3)")
         (assert (and (not (. core.jobs workspace.id)) (pending?)))
+        (assert (T.notified "'s worktree: echo no network") "A slow setup says what it does")
 
         (T.configure {:worktree_setup "cp \"$TASKBAY_ROOT/.env\" . && echo run >> runs"})
         (start-and-stop (fn []
@@ -234,6 +261,41 @@
     (fn worktree [number slug] (.. worktrees "/" number "-" slug))
     (fn task-branch [number slug] (.. "task/" number "-" slug))
 
+    (T.case "a file edited or a task made busy while Git is asked keeps the worktree in place"
+      (fn []
+        (local ws (prepare "Edited meanwhile"))
+        (local old ws.path)
+        (local buf (T.edit (.. old :/README.md)))
+        (update-title ws "Another name")
+        (local {: worktrees} core)
+        (each [_ meanwhile (ipairs [#(vim.api.nvim_buf_set_lines buf 0 1 false [:typed])
+                                    #(set ws.busy {:name :stop})])]
+          (let [restore (T.stub core :worktrees (fn [...]
+                                                  (meanwhile)
+                                                  (worktrees ...)))]
+            (refresh ws)
+            (restore)
+            (assert (= old ws.path) ws.path)
+            (tset (. vim.bo buf) :modified false)
+            (set ws.busy nil)))
+        (refresh ws)
+        (assert (= (worktree ws.number :another-name) ws.path) ws.path)
+        (vim.cmd "silent! bwipeout!")
+        (T.await #(core.delete ws))))
+
+    (T.case "a rename leaves a directory in its way alone, and does not miss a deleted conversation"
+      (fn []
+        (local ws (prepare "In the way"))
+        (local first (+ 1 (length T.messages)))
+        (set ws.session_file (.. T.temp :/deleted.jsonl))
+        (local taken (worktree ws.number :taken))
+        (vim.fn.mkdir taken :p)
+        (retitle ws :Taken)
+        (assert (= (.. taken :-2) ws.path) ws.path)
+        (assert (not (T.notified "session was not updated" first)) (T.said))
+        (vim.fn.delete taken :d)
+        (T.await #(core.delete ws))))
+
     (T.case "new worktrees start with the task number, then the title"
       (fn []
         (local a (prepare "Add a Farewell function!"))
@@ -252,6 +314,10 @@
         (local issue
                (T.await #(core.prepare github {:number 1 :title "Add a farewell function"} :main)))
         (T.configure {:remote_enabled false})
+        (fn id-of [key] (: (vim.fn.sha256 (.. repository.common "\0" key)) :sub 1 24))
+        (assert (and (= a.id (id-of (.. "local:" repository.root "#1")))
+                     (= issue.id (id-of "github.com/test/repo\0001")))
+                "Saved state is found by these IDs")
         (assert (and (= (.. worktrees "/1-add-a-farewell-function-2") issue.path)
                      (= :issue/1-add-a-farewell-function-2 issue.branch))
                 (.. "A name taken by another task gets a numbered suffix: " issue.path))))
@@ -416,13 +482,14 @@
 
     (T.case "a refresh during another refresh's move counts the moved worktree"
       (fn []
+        (local first (+ 1 (length T.messages)))
         (local ws (prepare "Racing refresh"))
         (T.write (.. ws.path "/changed.txt") [:new])
         (update-title ws :Raced)
         (local restore
                (let [run core.run]
                  (T.stub core :run (fn [argv ...]
-                                     (when (= :move (. argv 4)) (core.sleep 200))
+                                     (when (vim.tbl_contains argv :move) (core.sleep 200))
                                      (run argv ...)))))
         (core.task #(core.refresh ws))
         (assert (vim.wait 3000 #ws.renaming 5) "The first refresh is moving the worktree")
@@ -430,7 +497,62 @@
         (refresh ws)
         (restore)
         (assert (and (= (worktree ws.number :raced) ws.path) (= 1 ws.files))
-                (vim.inspect [ws.path ws.files]))))))
+                (vim.inspect [ws.path ws.files]))
+        (assert (not (or (T.notified "session was not updated" first)
+                         (T.notified (.. "Cannot rename repo/" ws.number) first)))
+                (T.said))))
+
+    (T.case "worktrees are renamed one at a time: Git locks its configuration"
+      (fn []
+        (local both [(prepare "One of two") (prepare "Two of two")])
+        (each [_ ws (ipairs both)] (update-title ws "Renamed together"))
+        (var (moving most) (values 0 0))
+        (local restore
+               (let [run core.run]
+                 (T.stub core :run
+                         (fn [argv ...]
+                           (if (vim.tbl_contains argv :move)
+                               (do
+                                 (set moving (+ moving 1))
+                                 (set most (math.max most moving))
+                                 (core.sleep 100)
+                                 (let [result (run argv ...)]
+                                   (set moving (- moving 1))
+                                   result))
+                               (run argv ...))))))
+        (set _G.LazyVim {:root {:cache [:stale]}})
+        (each [_ ws (ipairs both)] (core.task #(core.refresh ws)))
+        (assert (vim.wait 5000 #(and (= 1 most) (= 0 moving) (not (. both 1 :renaming)) (not (. both 2 :renaming))) 10)
+                (vim.inspect [most moving]))
+        (each [_ ws (ipairs both)] (refresh ws))
+        (restore)
+        (assert (vim.deep_equal [] _G.LazyVim.root.cache))
+        (set _G.LazyVim nil)
+        (each [_ ws (ipairs both)]
+          (assert (= (worktree ws.number :renamed-together) ws.path) ws.path))
+        (assert (= 1 most))))
+
+    (T.case "a refresh takes over the task's title and progress though the rename waits"
+      (fn []
+        (local ws (prepare "Progress"))
+        (refresh ws)
+        (set ws.busy {:name :stop})
+        (tasks.update ws "Progressed" "- [x] a\n- [ ] b")
+        (var changes 0)
+        (local restore (T.stub core :changed #(set changes (+ changes 1))))
+        (refresh ws)
+        (refresh ws) ; nothing new: nothing announced
+        (restore)
+        (T.write (.. ws.path :/new.txt) [:new])
+        (let [counted (T.stub core :changed #(set changes (+ changes 1)))]
+          (refresh ws)
+          (counted))
+        (assert (= 2 changes) "A new count is announced")
+        (set changes 1)
+        (set ws.busy nil)
+        (assert (and (= 1 changes ws.actions_done) (= 2 ws.actions_total)
+                     (= "Progressed" (. (T.saved ws) :title)))
+                (vim.inspect [changes ws]))))))
 
 (T.issue :killed-rename
   (fn []
@@ -447,8 +569,16 @@
     (T.case "a task whose branch was renamed can be finished"
       (fn []
         (let [workspace (killed "Branch only" false)]
+          (set workspace.started true)
           (T.finish workspace "Commit and merge")
-          (assert workspace.finished))))
+          (assert (and workspace.finished (= nil workspace.moved_from))))))
+
+    (T.case "a conversation that never started has no old path"
+      (fn []
+        (let [workspace (killed "Never started" true)
+              old-path workspace.path]
+          (T.await #(core.reattach workspace))
+          (assert (and (not= old-path workspace.path) (= nil workspace.moved_from)) (vim.inspect workspace)))))
 
     (T.case "a task whose worktree was moved is found again, with its conversation"
       (fn []
@@ -460,16 +590,47 @@
             (T.git repository.root :worktree :move old-path path)
             (T.await #(core.refresh workspace))
             (assert (vim.uv.fs_stat workspace.path) "The worktree must be found")
+            (assert (= old-path workspace.path) "and named after its task again")
             (assert (= workspace.path (. (T.saved workspace) :path)))
-            (T.await #(core.stop_wait workspace (T.start workspace)))
+            (assert (= old-path (. (T.saved workspace) :moved_from)) "The conversation still has the old path")
+            (let [resumed (T.start workspace)]
+              (assert (vim.wait 5000 #(: (T.received workspace) :find "worktree moved from .*\r$") 10) "Told and submitted")
+              (T.await #(core.stop_wait workspace resumed)))
             (T.await #(core.delete workspace))
             (assert (= nil (vim.uv.fs_stat workspace.path)) "Delete must remove the moved worktree")))))
+
+    (T.case "a worktree without a branch is no task's"
+      (fn []
+        (let [detached (.. T.temp :/detached)]
+          (T.git repository.root :worktree :add :-q :--detach detached)
+          (let [workspace (T.prepare repository "Beside it")]
+            (assert (not= (core.real detached) workspace.path) workspace.path))
+          (T.git repository.root :worktree :remove detached))))
 
     (T.case "a moved worktree goes when its task is deleted, and other branches are not taken"
       (fn []
         (let [workspace (killed "Deleted" true)]
           (T.await #(core.delete workspace))
           (assert (not (T.has (T.git repository.root :worktree :list) (.. "/" workspace.number :-renamed)))))
+        (let [workspace (T.prepare repository "Renamed while waiting")
+              renamed (.. workspace.number :-renamed)
+              path (.. (vim.fs.dirname workspace.path) "/" renamed)
+              {: claimed} core
+              restore (T.stub core :claimed
+                              (fn [id ...]
+                                (when (= id workspace.id) ; another editor had the claim
+                                  (T.git repository.root :branch :-m workspace.branch (.. :task/ renamed))
+                                  (T.git repository.root :worktree :move workspace.path path))
+                                (claimed id ...)))]
+          (T.await #(core.delete workspace))
+          (restore)
+          (assert (not (vim.uv.fs_stat path)) "The worktree goes under its new name"))
+        (let [workspace (killed "Unsaved" true)
+              path (.. (vim.fs.dirname workspace.path) :/ workspace.number :-renamed/README.md)]
+          (T.edit path)
+          (vim.api.nvim_buf_set_lines 0 0 -1 false [:unsaved])
+          (T.fails #(T.await #(core.delete workspace)) "Save or discard modified files")
+          (vim.cmd :bwipeout!))
         (let [workspace (T.prepare repository "Other branch")]
           (T.git workspace.path :switch :-qc :mine)
           (T.fails #(T.await #(core.validate workspace)) "Worktree branch changed"))))))

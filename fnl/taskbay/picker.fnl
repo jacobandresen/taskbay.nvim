@@ -54,13 +54,8 @@
 
 ;; text cut at its end to fit width.
 (fn M.clip [text width]
-  (let [shown #(vim.fn.strcharpart text 0 $)]
-    (if (<= (vim.fn.strdisplaywidth text) width) text
-        (do
-          (var chars (vim.fn.strchars text))
-          (while (and (< 0 chars) (< (- width 1) (vim.fn.strdisplaywidth (shown chars))))
-            (set chars (- chars 1)))
-          (.. (pick-values 1 (: (shown chars) :gsub "%s+$" "")) "…")))))
+  (if (<= (vim.fn.strdisplaywidth text) width) text
+      (.. (pick-values 1 (: (vim.fn.printf "%.*S" (- width 1) text) :gsub "%s+$" "")) "…")))
 
 ;; The list takes the left 40% of the editor, the preview the rest.
 (fn pane [side title footer]

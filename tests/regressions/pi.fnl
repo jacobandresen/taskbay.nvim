@@ -16,6 +16,7 @@
 
 (fn stop [ws job]
   (core.stop ws)
+  (assert (= :stopping job.activity) job.activity)
   (assert (vim.wait 5000 #job.exited 10)))
 
 (T.case "pi options are validated with clear errors"
@@ -76,7 +77,10 @@
     (assert (and (= :starting job.activity) (= session workspace.session)))
     (assert (not (report {:activity :starting :session :x})) "starting carries no session")
     (assert (not (report {:activity :idle})) "Other activities need a session")
-    (assert (report {:activity :idle : session :session_file workspace.session_file}))
+    (assert (not (report {:activity :idle : session :sequence (+ 1.5 job.sequence)}))
+            "A fraction would make later snapshots look old")
+    (assert (report {:activity :idle : session :session_file workspace.session_file :model 5}))
+    (assert (= nil job.model) "A model is a name")
     (stop workspace job)))
 
 (T.case "a task file the agent left malformed does not block resuming"
@@ -151,23 +155,44 @@
           (assert (vim.wait 5000 #(and (= :starting job.activity) (not= nil job.sequence)) 10)
                   "starting reported")
           (stop other job))))
-    (assert (not other.started)
+    (assert (not (or other.started (. (T.saved other) :started)))
             "No session was reported: the next start is a new conversation with the prompt")))
+
+(T.case "an agent that ends by itself has stopped; one that fails says so"
+  (fn []
+    (each [code activity (pairs {0 :stopped 3 :error})]
+      (let [other (T.prepare repository (.. "Ends with " code))
+            first (+ 1 (length T.messages))
+            script (.. T.temp :/ends- code)]
+        (T.write script ["#!/bin/sh" "sleep 0.2" (.. "exit " code)])
+        (assert (vim.uv.fs_chmod script 493))
+        (with-pi {:cmd script} (fn [] (T.await #(core.start other))))
+        (let [job (. core.jobs other.id)]
+          (assert (vim.wait 5000 #job.exited 10))
+          (assert (= activity job.activity) job.activity)
+          (assert (= (not= 0 code) (not (not (T.notified "exited with code" first)))) (T.said)))))))
 
 (T.case "a continue that starts no turn does not leave the task working"
   (fn []
     (local job (T.start workspace))
     (assert (vim.wait 5000 #(= :idle job.activity) 10))
-    (var later nil)
+    (var (later told) nil)
     (let [defer vim.defer_fn
+          tell (T.stub core :changed #(set told job.activity))
           restore (T.stub vim :defer_fn (fn [f ms]
                                           (if (= 10000 ms) (set later f) (defer f ms))))]
       (T.await #(core.continue workspace))
-      (restore))
-    (assert (and (= :working job.activity) later) "Working until the agent reports")
-    (later)
-    (assert (= :idle job.activity) "No snapshot followed: idle again, so c works")
-    (stop workspace job)))
+      (restore)
+      (assert (and (= :working job.activity told) later) "Working until the agent reports")
+      (later)
+      (assert (= :idle job.activity told) "No snapshot followed: idle again, so c works")
+      (set job.activity :working)
+      (set job.sequence (+ 1 job.sequence))
+      (later)
+      (assert (= :working job.activity) "A turn that did start goes on")
+      (stop workspace job)
+      (tell))
+    (assert (= :stopped told) "The panel shows that it stopped")))
 
 (T.case "a stop pressed while the lock asks to recover an owner starts no agent"
   (fn []

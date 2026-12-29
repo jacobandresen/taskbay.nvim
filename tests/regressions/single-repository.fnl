@@ -13,7 +13,9 @@
       (not= nil (: (message:gsub "%s+" " ") :find want 1 true)))))
 
 (fn scope [path]
-  (let [(root problem) (core.scope path)]
+  (let [restore (T.stub core :root #path)
+        (root problem) (core.scope)]
+    (restore)
     (values root (or problem ""))))
 
 (fn mapping [key] (vim.fn.maparg key :n false true))
@@ -166,5 +168,14 @@
     (assert (said "Taskbay requires an active Git repository." first) message)
     (assert (= (.. (string.rep :x 30) "\n" (string.rep :x 20)) (core.fit (string.rep :x 50)))
             "Words without a slash are cut at the width")))
+
+(T.issue :double-width
+  (fn []
+    (T.case "double-width characters are cut by the cells they take"
+      (fn []
+        (assert (= (.. (string.rep :日 15) "\n" (string.rep :日 5)) (core.fit (string.rep :日 20))))
+        (let [{: clip} (require :taskbay.picker)]
+          (assert (= "日本…" (clip "日本日本" 6)) (clip "日本日本" 6))
+          (assert (= " a…" (clip " a bcd" 4)) "The start keeps its space"))))))
 
 (T.done "regression #49: Taskbay starts only inside a single Git repository")

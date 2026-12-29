@@ -6,6 +6,7 @@
 ;; run.lua starts the tests from Neovim; its editor would skip the startup agent.
 (set vim.env.NVIM nil)
 (local H ((require :harness) {:name :regression-86
+                     :cleanup [bin]
                      :env {:TASKBAY_STARTUP_AGENT :1 :PATH (.. bin ":" vim.env.PATH)}}))
 
 (H.run "regression #86: startup focuses the main agent's input"
@@ -19,4 +20,3 @@
     (H.keys :hello)
     (vim.wait 200)
     (assert (= :t (H.lua #(vim.fn.mode))) "Typing goes to the agent")))
-(vim.fn.delete bin :rf)

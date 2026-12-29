@@ -100,8 +100,9 @@
     ;; Disabled integration: import refuses early with an actionable message (no coroutine).
     (remote.import_task :42)
     (assert (and (= 0 (length gh-calls)) (said? :disabled)))
-    (remote.import_picker)
-    (assert (and (= 0 (length gh-calls)) (said? :disabled)))
+    (T.reported remote.import_picker "integration is disabled; press")
+    (T.reported remote.export_task "integration is disabled; press")
+    (assert (= 0 (length gh-calls)))
     ;; :TaskbayImport! enables the integration on demand and runs the import.
     (ui.setup)
     (vim.cmd "TaskbayImport! 42")
@@ -175,9 +176,10 @@
     (set create-url nil)
     (set vim.t.taskbay_workspace :active-github)
     (set core.workspaces.active-github
-         {:source :github :host :github.com :repo :test/repo :number 42 :path repo.root})
+         {:id :active-github :source :github :host :github.com :repo :test/repo :number 42 :path repo.root})
     (set choice "Import as local task")
     (set last-prompt nil)
+    (vim.cmd.new)
     (import)
     (assert (and (= nil last-prompt)
                  (= 1 (task-count))

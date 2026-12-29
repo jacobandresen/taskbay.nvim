@@ -76,6 +76,7 @@
                                 :branch :main
                                 :repo :test/repo
                                 :number 42
+                                :host :github.com
                                 :title "Readable issue review"
                                 :base_ref :main})
              (set core.workspaces.test _G.workspace)
@@ -323,6 +324,7 @@
                  workspace _G.workspace]
              (fn line [row] (. (vim.api.nvim_buf_get_lines 0 (- row 1) row false) 1))
              (fn cursor-row [] (. (vim.api.nvim_win_get_cursor 0) 1))
+             (fn changed [] (core.changed) (vim.wait 10 #false)) ; announced once Neovim gets to it
              (fn footer [] (vim.inspect (. (vim.api.nvim_win_get_config 0) :footer)))
              (fn footer? [text] (: (footer) :find text 1 true))
 
@@ -357,39 +359,49 @@
              (add :missing_ws {:number 44
                                :title "Missing worktree"
                                :path (.. workspace.path :/no-such-dir)})
-             (core.changed)
+             (changed)
              (move-to 44)
              (assert (footer? "worktree missing") (.. "Missing footer: " (footer)))
              (set core.workspaces.missing_ws nil)
              (let [status core.status]
                (set core.status #(if (= :second $1.id) :external (status $1)))
-               (core.changed)
+               (changed)
                (move-to 43)
                (assert (footer? "running elsewhere") (.. "External footer: " (footer)))
                (set core.status status))
              (set vim.t.taskbay_workspace :test)
              (set-row 5)
              (add :earlier {:number 1 :title "Inserted issue"})
-             (core.changed)
+             (changed)
              (let [row (cursor-row)]
                (assert (: (line row) :find "#43" 1 true)
                        "Live refresh must preserve the selected workspace, not its old row")
                ;; The header names agents waiting for an answer only when there are any.
                (set core.jobs.second {:activity :waiting})
-               (core.changed)
+               (set core.jobs.other {:activity :idle})
+               (changed)
                (let [header (line 1)]
-                 (assert (header:find "1 of 3 agents running  ·  1 waiting for you  ·  3 tasks" 1
+                 (assert (header:find "2 of 3 agents running  ·  1 waiting for you  ·  3 tasks" 1
                                       true)
                          header))
+               (set core.jobs.other nil)
                (assert (not (footer? "c continue")) "Busy agent must hide c continue")
                (set core.jobs.second.activity :idle)
-               (core.changed)
+               (changed)
                (assert (footer? "c continue") "Idle agent shows c continue")
+               ;; Finished tasks go last, but not one whose agent runs again.
+               (let [{: second : test} core.workspaces]
+                 (set (second.finished test.finished) (values true true))
+                 (changed)
+                 (assert (and (: (line (- row 1)) :find "#43" 1 true) (: (line row) :find "#42" 1 true))
+                         (line row))
+                 (set (second.finished test.finished) nil)
+                 (changed))
                (let [second core.workspaces.second]
                  (set second.title (string.rep "Long task title " 10))
                  (set second.actions_done 2)
                  (set second.actions_total 5))
-               (core.changed)
+               (changed)
                (let [long-line (line row)]
                  (assert (long-line:find "  2/5$" 1)
                          (.. "Checklist progress must not be clipped: " long-line))

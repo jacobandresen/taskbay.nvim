@@ -194,6 +194,14 @@
                  (T.has (. shown 2) "blocked by github.com/test/repo#9"))
             (.. "Relations must render with their kind text, in saved order: "
                 (vim.inspect shown)))
+    (vim.api.nvim_buf_call task-buf (fn []
+                                      (vim.fn.append "$" "One more line")
+                                      (vim.cmd "silent write")))
+    (assert (vim.wait 3000
+                      #(let [ns (vim.api.nvim_create_namespace :taskbay_relations)
+                             [[_ row]] (vim.api.nvim_buf_get_extmarks task-buf ns 0 -1 {})]
+                         (= row (- (vim.api.nvim_buf_line_count task-buf) 1))) 10)
+            "Relations stay under the last line")
 
     ;; GitHub draft: Fields edits overlay the baseline; publish pushes only diffs.
     (local target {:source :github :host :github.com :repo :test/repo :number 42 :path temp})

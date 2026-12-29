@@ -4,10 +4,9 @@
 
 ;; Whether files can be created in dir, or in the nearest existing directory it would be made in.
 (fn writable? [dir]
-  (let [parent (vim.fs.dirname dir)]
-    (if (and (not (vim.uv.fs_stat dir)) (not= parent dir))
-        (writable? parent)
-        (and (= 1 (vim.fn.isdirectory dir)) (= true (vim.uv.fs_access dir :W))))))
+  (if (vim.uv.fs_stat dir)
+      (and (= 1 (vim.fn.isdirectory dir)) (= true (vim.uv.fs_access dir :W)))
+      (writable? (vim.fs.dirname dir))))
 
 (fn check-tracker [settings]
   (if (not settings.remote_enabled)

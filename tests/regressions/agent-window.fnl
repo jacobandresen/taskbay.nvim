@@ -104,6 +104,16 @@
                   "The draft must open in a window of its own"))
         (vim.cmd :tabclose!)))
 
+    (T.case "a float that also shows the agent leaves its window alone"
+      (fn []
+        (let [agent (agent-win)
+              float (api.nvim_open_win (agent-buf) true {:relative :editor :row 1 :col 1 :width 20 :height 5})]
+          (T.sleep)
+          (assert (and (api.nvim_win_is_valid agent) (shows-agent? agent)) "The agent's window must stay")
+          (assert (and (api.nvim_win_is_valid float) (shows-agent? float)) "The float must stay")
+          (api.nvim_win_close float true)
+          (T.sleep))))
+
     (T.case "hiding the agent does not bring it back"
       (fn []
         (core.hide (agent-win))
@@ -130,6 +140,37 @@
             (assert (< (received:find :second 1 true) (received:find "\27[201~" 1 true))
                     (vim.inspect received)))
           (assert (T.await #(core.stop_wait workspace job))))))))
+
+(T.issue :pasted-text
+  (fn []
+    (local repository (T.open_repository))
+    (local workspace (T.prepare repository :Paste))
+    (T.job workspace)
+    (var sent "")
+    (fn stub [] (T.stub vim.api :nvim_chan_send (fn [_ text] (set sent (.. sent text)))))
+
+    (T.case "a file with code blocks stays inside its own"
+      (fn []
+        (core.open workspace)
+        (T.write (.. workspace.path :/doc.md) ["```lua" "x = 1" "```" "Outside"])
+        (T.edit (.. workspace.path :/doc.md))
+        (let [restore (stub)]
+          (terminal.send false)
+          (restore))
+        (vim.cmd.stopinsert)
+        (assert (T.has sent "\n````\n```lua\nx = 1\n```\nOutside\n````\n") sent)))
+
+    (T.case "a question that comes up after a paste is not answered with its Enter"
+      (fn []
+        (each [activity enter (pairs {:idle "\r" :waiting ""})]
+          (set sent "")
+          (let [restore (stub)]
+            (core.paste workspace :text true)
+            (set (. core.jobs workspace.id :activity) activity)
+            (T.sleep 300)
+            (restore)
+            (set (. core.jobs workspace.id :activity) :idle))
+          (assert (= (.. "\27[200~text\27[201~" enter) sent) (.. activity ": " (vim.inspect sent))))))))
 
 ;; #30: hiding the sole non-floating agent window swaps to a blank buffer even when a floating
 ;; window is open.
@@ -308,6 +349,16 @@
   (fn []
     (local repository (T.open_repository))
 
+    (T.case "a start shows in the panel at once"
+      (fn []
+        (let [workspace (T.prepare repository :Announced)]
+          (var seen nil)
+          (let [restore (T.stub core :changed #(set seen (?. core.jobs workspace.id :activity)))]
+            (T.await #(core.start workspace))
+            (restore))
+          (assert (= :starting seen) (tostring seen))
+          (T.await #(core.stop_wait workspace (. core.jobs workspace.id))))))
+
     (T.case "only the current run's files remain"
       (fn []
         (local workspace (T.prepare repository :Runs))
@@ -328,6 +379,7 @@
         (T.await #(core.restart workspace))
         (local second (. core.jobs workspace.id))
         (assert (and (not= job second) (not second.exited)) "The restart must start a new run")
+        (assert (not (vim.api.nvim_buf_is_valid job.buf)) "The old run's terminal must go")
         (each [name (vim.fs.dir (core.directory workspace))]
           (assert (or (not (or (name:match "^%x+%.json$") (name:match "%-task%.md$")))
                       (= second.run (name:sub 1 (length second.run))))

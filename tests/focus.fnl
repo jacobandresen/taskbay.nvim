@@ -64,6 +64,14 @@
     (wait_for "Re-entering a scrolled agent must still enter Terminal mode" in-agent)
     (leave)
 
+    (step "a mode chosen by keys typed ahead stays")
+    (child #(vim.api.nvim_feedkeys (vim.keycode "<C-w>li<C-\\><C-n>") :t false))
+    (wait_for "Into the agent" #(= (vim.api.nvim_get_current_buf) (. (_G.e2e.job 1) :buf)))
+    (vim.wait 200)
+    (assert (child normal-mode) "Entering must not start insert mode again")
+    (keys "<C-w>h")
+    (wait_for "Back in code" in-code)
+
     (step "a mouse click into the agent lands in its input")
     (let [[row col] (child #(let [win (. (vim.fn.win_findbuf (. (_G.e2e.job 1) :buf)) 1)
                                   [row col] (vim.api.nvim_win_get_position win)]

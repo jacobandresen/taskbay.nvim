@@ -77,9 +77,9 @@ At most "max_agents" agents run at once; further tasks are prepared.
 Press p in the panel when a slot is free.
 
 A task whose "blocked-by" field names unfinished tasks, or that is named in
-their "blocks" field, shows as blocked until it has run, and starting it in the
-panel only warns; once those are finished or closed it is ready. Its agent is
-told about these tasks: title, whether finished, and task file.
+their "blocks" field, shows as blocked until it has run, and the panel warns
+instead of starting it; once those are finished or closed it is ready. Its
+agent is told about these tasks: title, whether finished, and task file.
 
 ==============================================================================
 4. KEYS                                                         *taskbay-keys*
@@ -228,10 +228,12 @@ most ten minutes, with the main checkout's path in $TASKBAY_ROOT. >lua
   finish_check = "make test",
   worktree_setup = 'cp "$TASKBAY_ROOT/.env" . && npm ci',
 <
-The setup runs once per worktree, before its first agent starts, to provide
-what Git ignores. If it fails no agent starts, and p runs it again. Finishing
-commits every file Git does not ignore, so ignore what the setup creates (the
-pattern "node_modules/" does not match a symlink; "node_modules" does).
+If the check changes files that Git tracks, finishing stops for you to review
+them. The setup runs once per worktree, before its first agent starts, to
+provide what Git ignores. If it fails no agent starts, and p runs it again.
+Finishing commits every file Git does not ignore, so ignore what the setup
+creates (the pattern "node_modules/" does not match a symlink; "node_modules"
+does).
 
 "pi.args" are extra pi arguments (a list of strings). Taskbay sets each run's
 session, name and prompt, so arguments that do that (--session, --session-id,

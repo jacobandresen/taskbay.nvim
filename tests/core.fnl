@@ -24,7 +24,10 @@
 
 ;; Shorthands that run in core.task and wait for the result.
 (fn prepare [repo task ?adopt] (await #(core.prepare repo task :main ?adopt)))
-(fn start [workspace ?task] (await #(core.start workspace ?task)))
+(fn start [workspace ?task]
+  (let [restore (if ?task (T.stub tasks :get #?task) #nil)]
+    (await #(core.start workspace))
+    (restore)))
 (fn refresh [workspace] (await #(core.refresh workspace)))
 (fn delete [workspace] (await #(core.delete workspace)))
 (fn fails [f text] (expect-error #(await f) text))
@@ -70,6 +73,8 @@
     (configure {:keys {:panel :<leader>tw}})
     (set vim.g.mapleader ",")
     (assert (and (= ", t w" (core.key :panel)) (= ", a n" (core.key :new))) (core.key :panel))
+    (set vim.g.mapleader nil)
+    (assert (= "\\ t w" (core.key :panel)) (core.key :panel))
     (set vim.g.taskbay settings)
     (set vim.g.mapleader " "))
   ;; The plugin entry point: setup stores options, the statusline names the task tab's agent.
@@ -180,11 +185,15 @@
 
 (fn check-ownership [a]
   (local owner (owner-file a))
-  (fails #(core.start a {:body (string.rep :x 100001)}) "too large")
-  (assert (not (uv.fs_stat owner)) "Failed launch must not leak ownership")
-  (let [restore (stub vim.fn :jobstart #(error "simulated spawn failure"))]
-    (fails #(core.start a {:body :Test}) "simulated spawn failure")
-    (restore))
+  (let [issue {:body (string.rep :x 100001)}
+        restore-get (T.stub tasks :get #issue)
+        restore (stub vim.fn :jobstart #(error "simulated spawn failure"))]
+    (fails #(core.start a) "too large")
+    (assert (not (uv.fs_stat owner)) "Failed launch must not leak ownership")
+    (set issue.body :Test)
+    (fails #(core.start a) "simulated spawn failure")
+    (restore)
+    (restore-get))
   (assert (and (. core.jobs a.id :exited) (not (uv.fs_stat owner)))
           "Spawn errors release ownership")
   (core.write owner (vim.json.encode {:pid 999999999 :token :abandoned}))
@@ -239,12 +248,33 @@
   ;; Background waiting alerts the user once when another tab is active.
   (assert (accept? {:sequence 12 :activity :waiting}))
   (assert (last? "is waiting for your input") "Background waiting notifies the user")
-  (assert (accept? {:sequence 13 :activity :working}))
+  (core.open a)
+  (set job.activity :working)
+  (table.insert messages "said since")
+  (assert (accept? {:sequence 13 :activity :waiting}))
+  (assert (last? "said since") "The current tab shows the question itself")
+  (core.open b)
   (each [_ bad (ipairs [math.huge 13.5 (^ 2 53)])]
     (assert (not (accept? {:sequence bad}))
             (.. "An infinite, fractional or huge sequence would freeze tracking: " bad)))
   (assert (accept? {:sequence 14 :activity :working :outcome vim.NIL}))
   (assert (and (= nil job.outcome) (= 14 job.sequence)) "A null outcome is no outcome")
+  (assert (accept? {:sequence 15 :activity :idle :outcome :error}))
+  (assert (last? "said since") "Only a question notifies")
+  (assert (= :error (core.status a)) (core.status a))
+  (assert (accept? {:sequence 16 :activity :working}))
+  ;; An older count says nothing about the turn that ends now.
+  (set (a.files a.refreshed_at) (values 0 (uv.hrtime)))
+  (assert (accept? {:sequence 17 :activity :idle}))
+  (assert (= :idle (core.status a)) (core.status a))
+  (set job.worked nil)
+  (assert (accept? {:sequence 18 :activity :idle :outcome :unknown}))
+  (assert (not job.worked) "Starting up is no turn")
+  (var told nil)
+  (let [restore (T.stub core :changed #(set told (core.status a)))]
+    (assert (accept? {:sequence 19 :activity :working}))
+    (restore))
+  (assert (= :working told))
   (assert (a.session:find (.. "^%a+%-" a.id "%-%x%x%x%x%x%x%x%x$"))
           (.. "Session ids are unique per conversation, so pi never reopens an old one: "
               a.session))
@@ -393,6 +423,7 @@
 (fn check-picker-actions [a]
   (review.review a)
   (let [picker (wait-picker "working changes")]
+    (assert (T.has picker.title " · test") "The title names the task")
     (picker.press :<C-r>))
   (let [picker (wait-picker "working changes")]
     (picker.press :<Esc>))
@@ -430,6 +461,8 @@
   (let [restore (stub core :files #[])]
     (review.review a)
     (assert (last-soon? (.. "No changes in " (tasks.label a) " yet")))
+    (review.review a :issue)
+    (assert (last-soon? "No changes since base"))
     (rawset core :files
             #(if (= :issue $2)
                  [{:file :committed.txt :cwd a.path :text "M [issue] committed.txt"}]
@@ -582,9 +615,17 @@
   (set job.settled_at (- (uv.now) 1000))
   (set a.files 0)
   (set a.refreshed_at (uv.now))
+  (let [job (. core.jobs a.id)]
+    (set job.worked nil)
+    (assert (= :idle (core.status a)) "An agent that was not asked anything yet missed nothing")
+    (set job.worked true))
   (assert (= "no changes" (core.status a))
           "A settled turn with zero worktree changes reports 'no changes'")
-  (core.continue a)
+  (var asked false)
+  (let [restore (stub tasks :get #(set asked true))]
+    (core.continue a)
+    (restore))
+  (assert (not asked) "An issue is not fetched for it")
   (assert (wait 3000 #(T.has (T.received a) "left the worktree unchanged"))
           "A 'no changes' task is asked to implement now")
   (expect-error #(core.continue a) "continue once it is idle") ; asked once, not twice
@@ -755,7 +796,8 @@
   (let [polled (. core.jobs a.id)]
     (assert (reported? 5000 a) "Polling must still deliver the status")
     (core.stop a)
-    (assert (exited? 5000 polled)))
+    (assert (exited? 5000 polled))
+    (assert (polled.watcher:is_closing) "Polling ends with the agent"))
   ;; Watcher errors, unreadable status files and a silent pi are reported.
   (var on-event nil)
   (var on-timeout nil)
@@ -799,7 +841,14 @@
     (set core.quitting false)
     (restore))
   ;; Quitting stops live agents and closes their watchers.
-  (api.nvim_exec_autocmds :VimLeavePre {:group :taskbay})
+  (let [quit #(api.nvim_exec_autocmds :VimLeavePre {:group :taskbay})
+        locked? #(uv.fs_stat (.. (core.directory a) :/owner.json))
+        restore (stub vim.fn :jobwait #[-1])]
+    (quit)
+    (restore)
+    (assert (locked?) "An agent that outlives the wait keeps its lock")
+    (quit)
+    (assert (not (locked?)) "One that stopped releases it"))
   (assert (and (exited? 4000 job) (job.watcher:is_closing)) "Quit stops pi and its watcher"))
 
 ;; Finish reports a refused merge; delete refuses unsaved task edits.

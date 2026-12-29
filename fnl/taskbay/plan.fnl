@@ -299,7 +299,7 @@
               (first-problem needs
                              #(if (and before (vim.tbl_contains before.needs $)) nil
                                   (not (item-of plan $)) (.. name " refers to task #" $ ", which is missing")
-                                  (and number (waits-for? needs-now $ number))
+                                  (waits-for? needs-now $ number)
                                   (.. name " and #" $ " would block each other")))))))
     (or (first-problem lines check)
         (first-problem (vim.tbl_keys plan.said)
@@ -319,8 +319,7 @@
         values* (plan-of {: meta})]
     (tset values* key value)
     (set meta.plan (when (next values*) values*))
-    (tasks.set_meta item meta)
-    (set item.meta meta)))
+    (tasks.set_meta item meta)))
 
 ;; The milestone in use that a line's +word means, else the word itself.
 (fn milestone-named [plan word]
@@ -361,9 +360,7 @@
     (when (not= before.done line.done)
       (set edited.state (if line.done :closed :open)))
     (write-needs plan item edited before.needs line.needs)
-    (when (not (vim.deep_equal stored edited))
-      (stored.write edited stored)
-      (set item.meta (tasks.get_meta item)))
+    (when (not (vim.deep_equal stored edited)) (stored.write edited stored))
     (when (not= before.estimate line.estimate) (set-plan item :estimate line.estimate))))
 
 (fn write-new [plan line]
