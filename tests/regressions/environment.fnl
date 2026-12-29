@@ -261,7 +261,7 @@
             (T.await #(core.delete workspace))))))
 
     (T.case "a failed command that explains itself on standard output is quoted"
-      #(T.fails #(T.await #(core.run [:sh :-c "echo the reason; exit 3"])) "sh failed (3): the reason"))
+      #(T.fails #(T.await #(core.run [:sh :-c "echo the reason; exit 3"] T.temp)) "sh failed (3): the reason"))
 
     (T.case "a command in a directory that is gone says so"
       #(T.fails #(T.await #(core.run [:true] (.. T.temp :/gone))) "Directory is missing"))))
