@@ -4,6 +4,8 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
 ### Changed
 
 - Opening the panel no longer freezes Neovim when there are many tasks: with 150 worktrees, 0.02 s instead of 2.7 s. It counts changed files with at most eight Git processes at once and redraws once for all.
@@ -472,6 +474,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.7.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.4.0...v0.5.0
