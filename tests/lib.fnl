@@ -22,10 +22,13 @@
     (file:close)
     data))
 
-;; An executable shell script that runs command.
+;; An executable shell script that runs command. Renamed into place: a script that is just being started
+;; cannot be opened for writing.
 (fn write-script [path command]
-  (vim.fn.writefile ["#!/bin/sh" command] path)
-  (assert (uv.fs_chmod path 493)))
+  (let [new (.. path :.new)]
+    (vim.fn.writefile ["#!/bin/sh" command] new)
+    (assert (uv.fs_chmod new 493))
+    (assert (uv.fs_rename new path))))
 
 ;; A new directory, first on the PATH.
 (fn path-directory [path]
@@ -54,6 +57,13 @@
   (local failures [])
   (local processes [])
   (var script nil)
+  (var finished false)
+  ;; Neovim that reads input at the end of its stdin exits with 0, whatever failed before.
+  (vim.api.nvim_create_autocmd :VimLeavePre
+                               {:callback (fn []
+                                            (when (not finished)
+                                              (io.stderr:write (.. T.name ": ended before T.done\n"))
+                                              (os.exit 1)))})
 
   ;; Shell ---------------------------------------------------------------------------------------
 
@@ -122,6 +132,10 @@
       (T.git root :add :-A)
       (T.git root :commit :-q :--allow-empty :-m :Initial)
       {: root :common (.. root :/.git) :source :local :repo name :host :local}))
+
+  ;; Make command the repository's Git hook called name.
+  (fn T.hook [repository name command]
+    (write-script (.. repository.common :/hooks/ name) command))
 
   ;; The repository "repo", as the root the user works in.
   (fn T.open_repository []
@@ -300,11 +314,13 @@
       pid))
 
   ;; Write the workspace's owner.json as if another editor held it: "live" records a running
-  ;; process, "dead" one that has exited.
-  (fn T.owner [workspace kind]
-    (let [pid (if (= :live kind) (live-pid) (dead-pid))]
+  ;; process, "dead" one that has exited; so does ?agent for its agent.
+  (fn T.owner [workspace kind ?agent]
+    (let [pid-of #(if (= :live $) (live-pid) (dead-pid))
+          pid (pid-of kind)
+          job_pid (when ?agent (pid-of ?agent))]
       (core.write (.. (core.directory workspace) :/owner.json)
-                  (vim.json.encode {:token :other-editor :run :other : pid}))
+                  (vim.json.encode {:token :other-editor :run :other : pid : job_pid}))
       pid))
 
   ;; Damage a file the way a crash or a full disk would: "empty", "truncate" (first half) or
@@ -354,11 +370,13 @@
     (io.stderr:write (.. T.name ": " message "\n")))
 
   ;; Run one named scenario. A failure is printed with the file and scenario names; later cases
-  ;; still run.
+  ;; still run. An error in a callback (scheduled, an autocommand) shows only in :messages.
   (fn T.case [name f]
-    (let [(ok err) (xpcall f debug.traceback)]
-      (when (not ok) (failed name (.. name ": " (tostring err))))
-      ok))
+    (vim.cmd "messages clear")
+    (let [(ok err) (xpcall f debug.traceback)
+          raised (: (vim.fn.execute :messages) :match "[^\n]* callback: .*")]
+      (when (or (not ok) raised) (failed name (.. name ": " (tostring (if ok raised err)))))
+      (and ok (not raised))))
 
   (fn stop-jobs []
     (each [id job (pairs core.jobs)]
@@ -403,6 +421,7 @@
 
   ;; Stop what the tests started, remove their files, report and exit the test editor.
   (fn T.done [summary]
+    (set finished true)
     (check-dialogs)
     (stop-jobs)
     (if (or (= 0 (length failures)) (not= :1 vim.env.TASKBAY_TEST_KEEP))

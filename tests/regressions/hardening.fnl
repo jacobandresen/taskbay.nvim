@@ -121,6 +121,10 @@
                 (.. "Expected " expected ", got " (tostring err)))))
     (fn bad-option [options expected] (bad (vim.tbl_extend :force saved options) expected))
     (bad :not-a-table "vim.g.taskbay must be a table")
+    (bad-option {:max_agents 1.5} "taskbay.max_agents must be a positive integer")
+    (T.configure {:agent "../pi"})
+    (T.fails core.agent "Unknown agent: ../pi")
+    (set vim.g.taskbay saved)
     (bad-option {:keys :bad} "taskbay.keys must be a table")
     (bad-option {:keys {:panel ""}} :taskbay.keys.panel)
     (bad-option {:keys {:panel 42}} :taskbay.keys.panel)
@@ -246,7 +250,15 @@
                                      (let [(ok baseline) (pcall editor.read_baseline baseline-path)]
                                        (and ok (= 7 baseline.target.number))))
                                    10)
-                         (table.concat (vim.list_slice T.messages first) "\n"))))))
+                         (table.concat (vim.list_slice T.messages first) "\n")))
+
+               ;; A baseline of another issue is refused.
+               (let [baseline (editor.read_baseline baseline-path)
+                     first (+ 1 (length T.messages))]
+                 (set baseline.target.number 8)
+                 (T.write baseline-path [(vim.json.encode baseline)])
+                 (editor.open issue)
+                 (assert (vim.wait 2000 #(T.notified "Task identity does not match" first) 10) (T.said))))))
     (restore)
     (T.configure {:remote_enabled false})
     (vim.fn.delete zero-sidecar)
@@ -371,6 +383,9 @@
           dangling (.. T.temp :/dangling-cwd)]
       (assert (vim.uv.fs_symlink (.. T.temp :/nowhere) dangling))
       (core.write session (vim.json.encode {:type :session :id :sess-1 :cwd dangling}))
-      (assert (= false (pi.session_matches session ws))))))
+      (assert (= false (pi.session_matches session ws)))
+      (each [id own (pairs {:sess-1 true :sess-2 false})]
+        (core.write session (vim.json.encode {:type :session : id :cwd repo1.root}))
+        (assert (= own (pi.session_matches session ws)) id)))))
 
 (T.done "regression #87: cross-module hardening")

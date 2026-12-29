@@ -26,6 +26,10 @@
   (plan.open ...)
   (wait-for "The plan must open" plan?))
 
+(fn changed [] ; announced once Neovim gets to it
+  (core.changed)
+  (T.sleep 10))
+
 (fn press [...]
   (set T.messages [])
   (each [_ key (ipairs [...])]
@@ -39,7 +43,7 @@
   (press :E)
   (let [buf (vim.api.nvim_get_current_buf)
         lines (T.lines)]
-    (assert (T.has (vim.api.nvim_buf_get_name buf) "taskbay://plan/edit/"))
+    (assert (and (T.has (vim.api.nvim_buf_get_name buf) "taskbay://plan/edit/") (not (. vim.bo buf :modified))))
     (vim.api.nvim_buf_set_lines buf 0 -1 false (change lines))
     (vim.cmd.write)
     (wait-for "Writing must close the edit window" plan?)
@@ -49,6 +53,13 @@
   (let [ns (vim.api.nvim_create_namespace :taskbay_plan)]
     (vim.tbl_map #(vim.trim (. $ 4 :virt_text 1 1))
                  (vim.api.nvim_buf_get_extmarks 0 ns 0 -1 {:details true}))))
+
+;; The highlight of the first piece of a line with this text.
+(fn colour [text]
+  (let [ns (vim.api.nvim_create_namespace :taskbay_picker)]
+    (accumulate [found nil _ [_ row col {: end_col : hl_group}]
+                 (ipairs (vim.api.nvim_buf_get_extmarks 0 ns 0 -1 {:details true})) &until found]
+      (when (T.has (. (vim.api.nvim_buf_get_text 0 row col row end_col {}) 1) text) hl_group))))
 
 (T.case "without open tasks there is nothing to plan"
   (fn []
@@ -60,7 +71,9 @@
 (local foundation (create "Foundation task"))
 (local storage (create "Storage task"))
 (local interface (create "UI task"))
-(local hostile (create "x Fix #3 (A) +plus @home #gui 2024-06-20 _1" {:labels [:bug] :custom 1}))
+(local hostile (create "x Fix #3 (A) +plus @home #gui 2024-06-20 _1"
+                       {:labels [:bug] :custom 1 ;; no such task, and itself
+                        :relations [{:kind :blocks :target "#99"} {:kind :blocks :target "#4"}]}))
 
 (T.case "one line per open task; words wei would read as something else are quoted"
   (fn []
@@ -71,6 +84,7 @@
     (assert (shows? "\"x\" Fix \"#3\" \"(A)\" \"+plus\" @home #gui \"2024-06-20\" \"_1\" _4")
             (vim.inspect (T.lines)))
     (assert (vim.deep_equal [:ready :ready :ready :ready] (states)))
+    (assert (and (= :Special (colour "#gui")) (= nil (colour :Foundation))))
     (assert (not (vim.uv.fs_stat (.. repository.root "/.tasks/001.json")))
             "Opening the plan writes nothing")))
 
@@ -113,9 +127,18 @@
     (press :Q)
     (assert (not (plan?)) "Q closes the plan")
     (open)
+    (assert (= "" (said)) "Nothing to warn about")
     (assert (T.has (. (T.lines) 1) "Storage task") "The order lasts")
     (press :U)
     (assert (T.has (said) "nothing to undo"))))
+
+(T.case "an edit closed right after :write is applied"
+  (fn []
+    (press :E)
+    (vim.api.nvim_buf_set_lines 0 0 -1 false (T.lines)) ; modified, though the same
+    (vim.cmd "silent write | close")
+    (assert (plan?))
+    (T.sleep 50)))
 
 (T.case "E links tasks and gives milestones; G selects the prerequisites"
   (fn []
@@ -161,7 +184,8 @@
     (assert (T.has (said) "#2 and #3 would block each other") (said))
     (press :E :q)
     (T.sleep 50)
-    (assert (and (plan?) (T.has (said) :cancelled)) "q leaves the lines alone")))
+    (assert (and (plan?) (T.has (said) :cancelled)) "q leaves the lines alone")
+    (assert (not (T.has (vim.fn.execute "ls!") "plan/edit")) "and no buffer")))
 
 (T.case "A writes a new task, which gets its id; milestones may have spaces"
   (fn []
@@ -181,6 +205,24 @@
                    (= "big one" task.meta.milestone)
                    (= :repo/1-foundation-task (. task.meta.relations 1 :target)))
               (vim.inspect task.meta)))))
+
+(T.case "A without a line writes nothing; a task whose agent runs shows what it does"
+  (fn []
+    (let [before (T.lines)
+          files (length (vim.fn.glob (.. repository.root "/.tasks/*") true true))]
+      (each [_ line (ipairs [false ""])]
+        (let [restore (T.stub core :input #(or line nil))]
+          (press :A)
+          (restore)))
+      (assert (and (vim.deep_equal before (T.lines)) (not (T.has (said) "stack"))) (said))
+      (assert (= files (length (vim.fn.glob (.. repository.root "/.tasks/*") true true)))))
+    (let [workspace (T.await #(core.prepare repo interface :main true))]
+      (T.job workspace)
+      (changed)
+      (assert (= :idle (. (states) 3)) "Not what blocks it")
+      (tset core.jobs workspace.id nil)
+      (tset core.workspaces workspace.id nil)
+      (changed))))
 
 (fn add [line]
   (let [restore (T.stub core :input #line)
@@ -286,15 +328,67 @@
     (press :D)
     (wait-for "The task must be closed" #(= :closed (. (meta foundation) :state)))
     (assert (= :closed (. (states) 2)) (vim.inspect (states)))
+    (assert (T.has (said) "marked") "wei's message follows a change that stands")
+    (assert (= :Comment (colour :Foundation)))
     (assert (= :ready (. (states) 5)) "A closed prerequisite blocks no longer")
     (press :<Home> :<S-Down>)
     (press :U :U)
     (assert (= :open (. (meta foundation) :state)))
     (vim.api.nvim_win_set_cursor 0 [2 0])
-    (T.choose [{:match "Close task" :answer "Close task"}])
+    (T.choose [{:match "Close task" :answer "Close task"} {:match "Close task" :answer :Cancel}
+               {:match "Close task" :answer "Close task"}])
+    (press :D)
+    (wait-for "It must close again" #(= :closed (. (meta foundation) :state)))
+    (edit (fn [[line]] [(pick-values 1 (line:gsub "^x [%d%s-]*%(%u%)" "(C)"))]))
+    (assert (= :open (. (meta foundation) :state)) (said))
+    (press :U)
+    (assert (T.has (. (T.lines) 2) "(C)") (vim.inspect (T.lines)))
+    (assert (and (= :open (. (meta foundation) :state)) (= :ready (. (states) 2)))
+            "An undo that would close it can be cancelled")
     (press :D :Q)
     (open)
     (assert (not (shows? "Foundation")) "Closed tasks leave the plan")))
+
+(T.case "a line written as done makes a finished task, without asking"
+  (fn []
+    (edit (fn [[line]] [line "x Done already"]))
+    (let [[task] (vim.tbl_filter #(= "Done already" $.title) (tasks.list repo))]
+      (assert (= :closed (. (meta task) :state)) (said))
+      (tasks.delete task))
+    (press :Q)
+    (open)))
+
+(T.case "a file opens in the plan's window"
+  (fn []
+    (let [plan-window (vim.api.nvim_get_current_win)]
+      (vim.cmd.new)
+      (vim.cmd "close | copen")
+      (core.code_window)
+      (assert (= plan-window (vim.api.nvim_get_current_win)))
+      (vim.cmd.cclose))))
+
+(T.case "the plan waits while its lines are edited"
+  (fn []
+    (let [buf (vim.api.nvim_get_current_buf)
+          before (T.lines)
+          back #(vim.api.nvim_exec_autocmds :BufEnter {:buffer buf})]
+      (press :E)
+      (let [task (create "Written meanwhile")]
+        (back)
+        (assert (vim.deep_equal before (vim.api.nvim_buf_get_lines buf 0 -1 false)))
+        (press :q)
+        (T.sleep 50)
+        (tasks.delete task))
+      (back)
+      (assert (vim.deep_equal before (T.lines)) (vim.inspect (T.lines))))))
+
+(T.case "a change that cannot be saved is reported and taken back"
+  (fn []
+    (let [before (T.lines)
+          restore (T.stub tasks :set_meta #(error "disk full" 0))]
+      (press :V :C)
+      (restore)
+      (assert (and (T.has (said) "disk full") (vim.deep_equal before (T.lines))) (vim.inspect (T.lines))))))
 
 (T.case "keys without a use here explain; ? lists the others; P yanks or calls back"
   (fn []
@@ -316,6 +410,16 @@
     (assert (not (shows? "_5")) "C hides the ids")
     (press :P)
     (assert (= "(B) (2) Integration tests +big_one _5" printed) printed)))
+
+(T.case "F searches for what was typed, as it was typed"
+  (fn []
+    (open)
+    (each [query found (pairs {:storage "selected 1 line" "12:30" "no lines match 12:30"})]
+      (let [restore (T.stub core :input #query)]
+        (press :F)
+        (restore)
+        (assert (T.has (said) found) (said))))
+    (press :Q)))
 
 (T.case "an error while writing is reported and the lines show the tasks again"
   (fn []
@@ -346,9 +450,24 @@
     (press :P)
     (wait-for "P opens the plan" plan?)))
 
-(T.case "a finished or running task counts as such; unknown and repeated relations do not block"
+(T.case "a relation names a task by its number, name, identity or the issue it was imported from"
   (fn []
     (press :Q)
+    (let [before (meta storage)
+          origin "github.com/a/b#9"]
+      (tasks.set_meta storage (vim.tbl_extend :force before {: origin}))
+      (each [_ target (ipairs [:2 "#2" :repo/2-storage-task :repo/task-2 (tasks.identity storage) origin])]
+        (tasks.set_meta interface {:relations [{:kind :blocked_by : target}]})
+        (let [items (tasks.list repo nil math.huge)
+              [_ _ item] items]
+          (assert (vim.deep_equal [2] (vim.tbl_map #$.number (plan.prerequisites item items))) target)))
+      (tasks.set_meta interface {:relations [{:kind :blocked_by :target :main/2-storage-task}]})
+      (let [[_ _ item &as items] (tasks.list repo nil math.huge)]
+        (assert (= 0 (length (plan.prerequisites item items))) "Another repository's task"))
+      (tasks.set_meta storage before))))
+
+(T.case "a finished or running task counts as such; unknown and repeated relations do not block"
+  (fn []
     (tasks.set_meta interface
                     {:relations [{:kind :blocked_by :target "#2"}
                                  {:kind :blocked_by :target :repo/task-2}
@@ -360,7 +479,7 @@
       (assert (vim.tbl_contains (states) "blocked by #2") (vim.inspect (states)))
       (assert (vim.tbl_contains (states) :prepared))
       (set workspace.finished true)
-      (core.changed)
+      (changed)
       (assert (not (vim.tbl_contains (states) "blocked by #2")) (vim.inspect (states)))
       (press :Q)
       (open)
@@ -390,6 +509,7 @@
             restore (T.stub core :start #(table.insert started $.number))]
         (assert (T.has (plan.context workspace) (.. "#" base.number " Base work (NOT finished): ")))
         (assert (= nil (plan.context {:source :github :number later.number})))
+        (assert (= nil (plan.context (vim.tbl_extend :force workspace {:number base.number}))))
         (assert (vim.deep_equal [] (plan.blockers {:source :github :number later.number}
                                                   (tasks.list repo nil math.huge))))
         (open :pair)
@@ -404,7 +524,7 @@
         (press :p)
         (assert (and (T.has (said) (.. "is blocked by #" base.number)) (= 0 (length started))) (said))
         (set workspace.started true)
-        (core.changed)
+        (changed)
         (assert (T.has (vim.api.nvim_get_current_line) :stopped) (vim.api.nvim_get_current_line))
         (press :p)
         (wait-for "A stopped task resumes" #(= 1 (length started)))
@@ -430,6 +550,23 @@
         (assert (not (vim.deep_equal before (T.lines))))
         (press :U)
         (assert (vim.deep_equal before (T.lines)) (said)))
+      (press :Q)
+      (tasks.delete one)
+      (tasks.delete two))))
+
+(T.case "a circle made by two lines at once is refused"
+  (fn []
+    (let [one (create "Loop one" {:milestone :loop})
+          two (create "Loop two" {:milestone :loop})]
+      (vim.cmd.copen)
+      (open :loop)
+      (assert (= 1 (length (vim.tbl_filter #(= :quickfix (. vim.bo (vim.api.nvim_win_get_buf $) :buftype))
+                                           (vim.api.nvim_list_wins))))
+              "The plan opens in a window for files")
+      (vim.cmd.cclose)
+      (press :0 :1)
+      (edit (fn [[a b]] [(.. a " #" two.number) (.. b " #" one.number)]))
+      (assert (T.has (said) "would block each other") (said))
       (press :Q)
       (tasks.delete one)
       (tasks.delete two))))

@@ -4,6 +4,26 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Changed
+
+- Opening the panel no longer freezes Neovim when there are many tasks: with 150 worktrees, 0.02 s instead of 2.7 s. It counts changed files with at most eight Git processes at once and redraws once for all.
+- A task lands only as `finish_check` saw it: when the check changed the task's files (a formatter, say), finishing stops so that you can review them. Before, the task finished without those changes.
+
+### Fixed
+
+- A `finish_check` or a Git command killed by a signal (out of memory, say) counted as successful: a task could land unchecked, or show as finished while its work was not committed.
+- A process that a Git hook leaves in the background no longer keeps the task busy until it ends.
+- A command that takes too long ends together with the processes it started.
+- Sending a file that contains code blocks keeps it inside its own.
+- Enter after a pasted prompt is not sent when the agent asks a question in the meantime.
+- Tasks have one owner also on filesystems without hard links. Before, they could not be started there.
+- Task files with Windows line endings are read. Before, they were skipped as malformed.
+- Fields with unsaved edits open again also when fewer than three lines are left.
+- A Git command that explains its failure on standard output is quoted; the message ended at the exit code before.
+- Notifications wrap long words of double-width characters (a Japanese title, say) to the screen; they were up to twice too wide.
+- A `worktree_setup` configured after a task was prepared runs before its first agent starts. Before, it was skipped.
+- What another editor recorded about a task's pull request is no longer overwritten with older data.
+
 ## [0.6.1] - 2026-12-28
 
 ### Changed

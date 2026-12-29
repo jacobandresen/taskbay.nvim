@@ -51,7 +51,7 @@
 ;;   get(target) -> task
 ;;   create(repo, title, body?) -> task
 ;;   update(target, title, body, extra?)
-;; and optionally title, glyph, normalise(raw) -> task, find_pr(repo, head) -> pr?,
+;; and optionally title, glyph, normalise(raw) -> task, find_pr(repo, head) -> open pr?,
 ;; create_pr(repo, opts) -> pr and pr_status(repo, number) -> pr.
 (fn M.remote [name]
   (when (not (. providers name))
@@ -105,11 +105,8 @@
 
 ;; The Git side of a repository: its primary checkout and common Git directory.
 (fn M.checkout [root]
-  (let [{: git_common : worktrees} (core)
-        common (git_common root)
-        primary (. (worktrees root) 1)]
-    (assert (and primary primary.path) "No primary Git worktree")
-    {:root primary.path : common}))
+  (let [{: git_common : worktrees} (core)]
+    {:root (. (worktrees root) 1 :path) :common (git_common root)}))
 
 (fn inside? [path directory] ((. (core) :inside) path directory))
 
@@ -143,8 +140,7 @@
           (if (not parsed)
               (check false (tostring task-id))
               (and task-id (or (= :file kind) (= :link kind)))
-              (when (check (and (< 0 task-id) (not (. seen task-id)))
-                           (.. "Invalid or duplicate local task ID: " name))
+              (when (check (not (. seen task-id)) (.. "Duplicate local task ID: " name))
                 (tset seen task-id true)
                 (table.insert files {:number task-id :task_file name}))
               sidecar
@@ -174,7 +170,7 @@
   (let [directory (task-directory target)
         known target.task_file
         ;; A remembered filename goes stale when the title (and so the file) is renamed.
-        stale (and known (not (known:find "/" 1 true)) (= target.number (file-number known))
+        stale (and known (= target.number (file-number known))
                    (not (vim.uv.fs_lstat (.. directory "/" known))))
         name (if (or (not known) stale) (find-task-file target) known)]
     (assert (and (= :string (type name)) (= target.number (file-number name)))
@@ -192,7 +188,7 @@
     repo))
 
 (fn parse-file [path]
-  (M.parse (vim.split ((. (core) :read) path) "\n" {:plain true})))
+  (M.parse (vim.split ((. (core) :read) path) "\n")))
 
 (fn local-get [target]
   (let [path (M.file target)
@@ -236,7 +232,7 @@
     ;; A number still held by a workspace (its task file deleted or moved away outside Taskbay) is
     ;; never reused: the new task would inherit that worktree, and deleting the old row its file.
     (accumulate [next after-files _ workspace (pairs workspaces)]
-      (if (and (= :local workspace.source) workspace.task_root (= root (real workspace.task_root)))
+      (if (and (= :local workspace.source) (= root (real workspace.task_root)))
           (math.max next (+ 1 workspace.number))
           next))))
 
@@ -271,13 +267,12 @@
         destination (.. (vim.fs.dirname path) "/" name)
         taken (.. "Cannot rename task: " destination " already exists")]
     (if (= name old) old
-        ;; link fails atomically when the name is taken; rename would silently replace another task.
-        (let [(linked _ code) (vim.uv.fs_link path destination)]
-          (assert (not= :EEXIST code) taken)
-          (if linked
+        (do
+          ;; link fails atomically when the name is taken; rename would silently replace another task.
+          (if (vim.uv.fs_link path destination)
               (assert (vim.uv.fs_unlink path))
               (do
-                ;; Filesystems without hard links fall back to check-then-rename.
+                ;; Taken, or a filesystem without hard links: check, then rename.
                 (assert (not (vim.uv.fs_lstat destination)) taken)
                 (assert (vim.uv.fs_rename path destination))))
           (values name old)))))
@@ -291,7 +286,7 @@
     {: title :body (table.concat lines "\n" 3)}))
 
 (fn body-lines [task]
-  (vim.gsplit (or task.body "") "\n" {:plain true}))
+  (vim.gsplit (or task.body "") "\n"))
 
 ;; Action list progress: counts '- [ ]' / '- [x]' checklist lines in the body.
 ;; Tasks should carry actionable items; the agent keeps the list current.
@@ -305,9 +300,9 @@
     counts))
 
 ;; Up to limit unchecked '- [ ]' lines from task.body (trimmed), for focused continuation prompts.
-(fn M.unchecked [task ?limit]
+(fn M.unchecked [task limit]
   (let [items []]
-    (each [line (body-lines task) &until (and ?limit (<= ?limit (length items)))]
+    (each [line (body-lines task) &until (<= limit (length items))]
       (when (line:match "^%s*[-*] %[ %]") (table.insert items (vim.trim line))))
     items))
 
@@ -331,8 +326,8 @@
 (fn M.get_meta [target ?task-path]
   (let [path (M.meta_path target ?task-path)]
     (if (not (vim.uv.fs_stat path)) {}
-        (let [(ok data) (pcall (. (core) :read_json) path)]
-          (assert (and ok (= :table (type data)) (or (= nil (next data)) (not (vim.islist data)))) ; {"labels":null} reads as empty
+        (let [(_ data) (pcall (. (core) :read_json) path)]
+          (assert (and (= :table (type data)) (or (= nil (next data)) (not (vim.islist data)))) ; {"labels":null} reads as empty
                   (.. "Task metadata must be one JSON object: " path))
           data))))
 
@@ -342,7 +337,6 @@
 ;; Written fields replace their previous values; every other key (an imported
 ;; snapshot, custom keys) is preserved untouched.
 (fn M.set_meta [target meta]
-  (assert (= :table (type meta)) "Task metadata must be a JSON object")
   (let [path (M.meta_path target)]
     (if (= nil (next meta))
         (remove-existing path)
@@ -363,20 +357,16 @@
 
 (fn M.list [repo ?query ?limit ?opts]
   (M.enabled repo)
-  (let [driver (M.driver repo)]
-    (driver.list repo ?query (or ?limit 50) ?opts)))
+  ((. (M.driver repo) :list) repo ?query (or ?limit 50) ?opts))
 
 (fn M.get [target]
   (M.enabled target)
-  (let [driver (M.driver target)]
-    (driver.get target)))
+  ((. (M.driver target) :get) target))
 
 (fn M.update [target title body ?extra]
   (M.enabled target)
   (check-title title)
-  (assert (= :string (type body)) "Task body must be Markdown text")
-  (let [driver (M.driver target)]
-    (driver.update target title body ?extra)))
+  ((. (M.driver target) :update) target title body ?extra))
 
 ;; Delete tolerates an already-missing Markdown file (stale dashboard row):
 ;; resolve the sidecar from the ID, the Markdown only when it still exists.
@@ -390,8 +380,6 @@
 (fn M.create [repo title ?body]
   (M.enabled repo)
   (check-title title)
-  (assert (or (= nil ?body) (= :string (type ?body))) "Task body must be Markdown text")
-  (let [driver (M.driver repo)]
-    (driver.create repo title ?body)))
+  ((. (M.driver repo) :create) repo title ?body))
 
 M

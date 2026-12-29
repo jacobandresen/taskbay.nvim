@@ -34,12 +34,16 @@
       (let [workspace (T.prepare repository title)]
         (when with-agent? (T.job workspace))
         (T.choose [{:match "Worktree: clean"
-                    :before #(T.write (.. workspace.path :/late.txt) [title])
+                    :before (fn [message]
+                              (assert (not (T.has message "Already finished")) message)
+                              (T.write (.. workspace.path :/late.txt) [title]))
                     :answer (if with-agent? "Stop the agent, commit and merge" "Commit and merge")}])
         (T.await #(core.finish workspace))
         (assert workspace.finished "The task must be finished")
         (assert (vim.uv.fs_stat (.. repository.root :/late.txt)) "late.txt must be merged into main")
         (assert (= "" (T.git workspace.path :status :--porcelain)) "Nothing may be left uncommitted")
+        (assert (= (T.git repository.root :rev-parse :HEAD) (T.git workspace.path :rev-parse :HEAD))
+                "main has no commits of its own: it is fast-forwarded")
         (T.git repository.root :rm :-q :late.txt)
         (T.git repository.root :commit :-q :-m "Remove late.txt")))
 
@@ -148,8 +152,11 @@
               task-tab (current-tab)]
           (assert (= ws.id (. vim.t task-tab :taskbay_workspace)))
           (T.write (.. ws.path :/one.txt) [:one])
-          (T.finish ws "Commit and merge")
-          (assert ws.finished "Task must be marked finished")
+          (var announced nil)
+          (let [restore (T.stub core :changed #(set announced ws.finished))]
+            (T.finish ws "Commit and merge")
+            (restore))
+          (assert (and ws.finished announced) "Task must be marked finished, and the panel told")
           (assert (not (valid? task-tab)) "Task tab must be closed after merge")
           (assert (= (core.main_tab) (current-tab)) "Current tab must fall back to the main tab"))
         (let [ws (T.prepare repository "Finish from main tab")
@@ -167,6 +174,7 @@
         (let [ws (T.prepare repository "Keep tab on cancel or conflict")
               _ (core.open ws)
               task-tab (current-tab)]
+          (T.fails #(T.await #(core.finish {:source :github})) "Only local tasks")
           (T.finish ws :Cancel)
           (assert (and (not ws.finished) (valid? task-tab)) "Cancel must keep the task tab open")
 
@@ -230,7 +238,11 @@
         (set workspace (T.prepare repository :Conflict))
         (T.write (.. workspace.path :/README.md) [:task])
         (set head (commit :README.md [:main]))
-        (finish workspace [merge {:match :README.md :answer "Undo the merge in the worktree"}])
+        (local buf (T.edit (.. workspace.path :/README.md)))
+        (fn conflict []
+          (assert (vim.startswith (. (vim.api.nvim_buf_get_lines buf 0 1 false) 1) "<<<<<<<") "The buffer shows the conflict"))
+        (finish workspace [merge {:match :README.md :before conflict :answer "Undo the merge in the worktree"}])
+        (assert (vim.deep_equal [:task] (vim.api.nvim_buf_get_lines buf 0 -1 false)) "Its buffer too")
         (assert (and (not (merging? workspace)) (not workspace.finished)))
         (assert (= :task (first-line (.. workspace.path :/README.md))) "The task's work is back")
         (check-clean head)))
@@ -322,6 +334,32 @@
         (finish workspace [checked])
         (assert (and workspace.finished (vim.uv.fs_stat (.. root :/result.txt))))))
 
+    (T.case "a check that changes the task's files lands nothing until they are reviewed"
+      (fn []
+        (let [other (T.prepare repository :Formatted)
+              file (.. other.path :/result.txt)]
+          (T.write file [:ugly])
+          (T.configure {:finish_check "echo pretty > result.txt; echo report > report.txt"})
+          (T.fails #(finish other [checked]) "The check changed files of the task")
+          (assert (and (not other.finished) (= :pretty (first-line file))))
+          (vim.uv.fs_unlink (.. other.path :/report.txt))
+          (finish other [checked])
+          (assert (and other.finished (= :pretty (first-line (.. root :/result.txt))))
+                  "New files that the check leaves do not count"))))
+
+    (T.case "what a check builds in a submodule does not count"
+      (fn []
+        (let [library (. (T.create_repository :library) :root)]
+          (T.git root :-c :protocol.file.allow=always :submodule :add :-q library :library)
+          (T.git root :commit :-q :-m "Add library"))
+        (let [other (T.prepare repository :Submodule)]
+          (T.git other.path :-c :protocol.file.allow=always :submodule :update :--init :-q)
+          (T.write (.. other.path :/used.txt) [:used])
+          (T.configure {:finish_check "echo built > library/built.o; echo built >> library/README.md"})
+          (finish other [checked])
+          (assert other.finished))))
+
+    (T.configure {:finish_check "grep -q right result.txt"})
     (T.case "a failing check can be overruled"
       (fn []
         (let [other (T.prepare repository :Overruled)]

@@ -52,6 +52,15 @@
               (T.await #(core.finish workspace))
               (assert workspace.finished))))))
 
+    (T.case "a start leaves the conversation of an agent that has not saved it yet"
+      (fn []
+        (let [workspace (T.prepare repository "Not saved yet")
+              {: session} workspace]
+          (T.owner workspace :live)
+          (set workspace.session_file (.. T.temp :/not-saved.jsonl))
+          (T.fails (fn [] (T.await #(core.start workspace))) "Another Neovim runs")
+          (assert (= session workspace.session (. (T.saved workspace) :session))))))
+
     (T.case "a lock whose editor and agent are gone does not show the task as running elsewhere"
       (fn []
         (let [workspace (T.prepare repository "Owner gone")]
@@ -59,6 +68,9 @@
           (assert (= :external (core.status workspace)) (core.status workspace))
           (T.owner workspace :dead)
           (assert (= :prepared (core.status workspace)) (core.status workspace))
+          (T.owner workspace :dead :live)
+          (assert (= :external (core.status workspace)) "The agent outlived its editor")
+          (T.fails #(T.await #(core.start workspace)) "is owned by another editor")
           ;; A lock that is valid JSON but not an object is not ours to remove, and must not raise.
           (core.write (lock workspace) :null)
           (core.unlock workspace)
@@ -169,9 +181,13 @@
             (assert (and (= true saved.started) (= record.session_file saved.session_file)
                          (= "Retitled here" saved.title))
                     (vim.inspect saved)))
-          (set T.messages [])
-          (T.await #(pcall core.start workspace))
-          (assert (and workspace.started (= record.session_file workspace.session_file))
+          ;; again, with no save here before the start
+          (set record.session_file (.. T.temp :/later.jsonl))
+          (T.write record.session_file
+                   [(vim.json.encode {:type :session :id workspace.session :cwd workspace.path})])
+          (core.write (.. (core.directory workspace) :/workspace.json) (vim.json.encode record))
+          (T.await #(core.start workspace))
+          (assert (T.has (table.concat (. core.jobs workspace.id :argv) " ") record.session_file)
                   "The start must see the session"))))
 
     (T.case "quitting or stopping while a start waits on Git starts no agent"
@@ -194,15 +210,18 @@
                   "No agent after a stop")
           (assert (T.notified "is still starting; its agent will not start") (T.said)))))
 
-    (T.case "a restart forgets an old worktree move"
+    (T.case "a restart forgets an old worktree move and gives the task as it reads now once"
       (fn []
-        (let [workspace (T.prepare repository "Moved before")]
+        (let [workspace (T.prepare repository "Moved before")
+              first (+ 1 (length T.messages))]
           (T.start workspace)
           (set workspace.moved_from :/old/path)
+          (T.write (tasks.file workspace) ["# Moved before" "" "Edited."])
           (T.choose [{:match :Restart :answer "Restart with the current task"}])
           (T.await #(core.restart workspace))
           (assert (and (= nil workspace.moved_from) (= nil (. (T.saved workspace) :moved_from)))
                   "moved_from must be cleared")
+          (assert (not (vim.wait 600 #(T.notified "Sent the updated task" first) 20)) (T.said))
           (T.await #(core.stop_wait workspace (. core.jobs workspace.id))))))
 
     (T.case "a failed restart keeps the task hash of the conversation it keeps"
@@ -224,6 +243,23 @@
             (set core.quitting false)
             (assert (and workspace.session_file (= before workspace.task_sha))
                     "The next p must still send the edit")))))
+
+    (T.case "saving a changed task says how its agent gets the new text"
+      (fn []
+        (let [workspace (T.prepare repository "Told about edits")
+              job (T.start workspace)
+              path (tasks.file workspace)]
+          ((. (require :taskbay.editor) :open) workspace)
+          (assert (vim.wait 3000 #(= path (vim.api.nvim_buf_get_name 0)) 10))
+          (fn save [lines text]
+            (let [first (+ 1 (length T.messages))]
+              (vim.api.nvim_buf_set_lines 0 -1 -1 false lines)
+              (vim.cmd "silent write")
+              (vim.wait 500 #(T.notified text first) 10)))
+          (assert (not (save [] "text")) (.. "Nothing changed: " (T.said)))
+          (assert (save [:More.] "the agent still has the old text") (T.said))
+          (T.await #(core.stop_wait workspace job))
+          (assert (save ["Even more."] "resumes with the new text") (T.said)))))
 
     (T.case "an agent that exits before reporting leaves the task unstarted"
       (fn []
@@ -293,7 +329,10 @@
               (assert (= new.number theirs.number) "The number is used again")
               (T.fails #(T.await #(other.delete theirs)) "already deleted in another editor")
               (assert (vim.uv.fs_stat (tasks.file new)) "The new task must stay"))
-            (assert (= nil (. other.workspaces workspace.id)))))))
+            (assert (= nil (. other.workspaces workspace.id)))
+            (other.save theirs)
+            (core.save workspace)
+            (assert (not (vim.uv.fs_stat (core.directory theirs))) "Its state must not come back")))))
 
     (T.case "a deleted task's start fails instead of leaving a worktree"
       (fn []
@@ -322,6 +361,37 @@
               (assert (T.has err "got new commits while finishing") err)))
           (assert (: (vim.iter workspaces) :all #$.finished))
           (assert (= "" (T.git repository.root :status :--porcelain :--untracked-files=no))))))
+
+    (T.case "without hard links a name still has one owner"
+      (fn []
+        (let [workspace (T.prepare repository "No hard links")
+              other (T.load_core)
+              restore (T.stub vim.uv :fs_link #(values nil "EPERM: operation not permitted" :EPERM))]
+          (core.lock workspace :run)
+          (T.fails #(T.await #(other.lock workspace :run)) "owned by another editor")
+          (core.unlock workspace)
+          (T.await #(other.lock workspace :run))
+          (other.unlock workspace)
+          (restore))))
+
+    (T.case "what another editor saved about a pull request is kept"
+      (fn []
+        (let [workspace (T.prepare repository :Reviewed)
+              other (T.load_core)
+              pr (fn [state] {:number 7 :url "https://example.com/7" : state})]
+          (set workspace.pr (pr :open))
+          (core.save workspace)
+          (other.load)
+          (set (workspace.pr workspace.finished) (values (pr :merged) true))
+          (core.save workspace)
+          (let [theirs (. other.workspaces workspace.id)]
+            (other.save theirs)
+            (assert (and theirs.finished (= :merged theirs.pr.state)
+                         (= :merged (. (T.saved workspace) :pr :state)))
+                    (vim.inspect theirs))
+            (let [known theirs.pr]
+              (other.save theirs)
+              (assert (= known theirs.pr) "Without news it stays the same table: a sync tells by it"))))))
 
     (T.case "a claim is waited for, taken over from a dead editor and given back after an error"
       (fn []

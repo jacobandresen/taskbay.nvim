@@ -526,9 +526,14 @@
       (let [page2-first (panel-line 4)]
         (assert (header-has? "page 2/2") "] must advance to page 2")
         (assert (page2-first:find " #" 1 true) "Page 2 must show rows")
+        (T.press "]")
+        (assert (header-has? "page 1/2") "] on the last page must go on to the first")
+        (T.press "[")
+        (assert (header-has? "page 2/2") "[ on the first page must go back to the last")
         (T.press "[")
         (assert (not= page2-first (panel-line 4)) "[ must return to page 1")
-        (T.press "]")
+        (ui.dashboard (.. "new:" (. pending page-size :number)))
+        (wait-until "Revealing a task must turn to its page" #(header-has? "page 2/2"))
         (T.press :1)
         (wait-until "1 on page 2 must jump to page 2's first row"
                     #(and (not (panel-open?)) (core.current))

@@ -142,7 +142,7 @@
                        (let [job (. core.jobs workspace.id)]
                          (core.stop_task workspace)
                          ;; Else it was still starting: core.stop said the agent will not start.
-                         (when (and job (= true job.exited))
+                         (when (?. job :exited)
                            (core.info (.. "Stopped " (tasks.label workspace)
                                           " and closed its tab; p in " (core.key :panel)
                                           " resumes it (work is kept)"))))))))))
@@ -170,14 +170,16 @@
   (let [path (: (core.real file) :sub (+ 2 (length (core.real root))))
         options (. vim.bo source)
         (content label) (context source visual)
-        channel (if ?job ?job.channel (. vim.bo ?buf :channel))]
+        channel (if ?job ?job.channel (. vim.bo ?buf :channel))
+        ;; longer than any in the content
+        fence (string.rep "`" (accumulate [size 3 run (content:gmatch "`+")] (math.max size (+ 1 (length run)))))]
     (if (< 100000 (length content))
         (core.warn "Context is larger than 100 KB; send a smaller selection")
         ;; The channel closes just before on_exit marks a job exited.
         (when (deliver channel
-                       (: "File: %s%s (%sbuffer snapshot)\n```%s\n%s\n```\n" :format
-                          (vim.json.encode path) label (if options.modified "unsaved " "")
-                          options.filetype content))
+                       (: "File: %s%s (%sbuffer snapshot)\n%s%s\n%s\n%s\n" :format
+                          (vim.json.encode path) label (if options.modified "unsaved " "") fence
+                          options.filetype content fence))
           (if workspace (core.show workspace) (show-standalone ?buf))
           (vim.cmd :startinsert)))))
 
@@ -203,7 +205,7 @@
 (fn M.send [visual]
   (let [workspace (core.current)
         source (vim.api.nvim_get_current_buf)]
-    (if (and visual (= "\22" (: (vim.fn.mode) :sub 1 1)))
+    (if (= "\22" (: (vim.fn.mode) :sub 1 1))
         (core.warn "Use a character or line selection, not a rectangular selection")
         (do
           (when visual (vim.cmd "normal! \27"))

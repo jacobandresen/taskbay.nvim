@@ -42,6 +42,17 @@
                     "The edit must be kept")
             (assert (. vim.bo buf :modified) "The buffer must still be marked modified")))))
 
+    (T.case "a Fields buffer cut down to one line, unsaved, reopens"
+      (fn []
+        (let [target (open-fields "Short")]
+          (api.nvim_buf_set_lines 0 0 -1 false ["labels: bug"])
+          (vim.cmd.enew)
+          (set T.messages [])
+          (editor.open_fields target)
+          (assert (and (T.fields_shown) (= "" (T.said))) (T.said))
+          (assert (= "labels: bug" (api.nvim_get_current_line)))
+          (set vim.bo.modified false))))
+
     (T.case "labels on line 1 are saved"
       (fn []
         (let [target (open-fields "First line")]

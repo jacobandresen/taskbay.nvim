@@ -28,6 +28,11 @@
           (assert (T.notified :002-b.md) "The message must name the broken file")
           (assert (vim.wait 3000 #(: (T.text) :find "#1 A" 1 true) 10)
                   (.. "The panel must list the valid task: " (T.text)))
+          (let [said (length T.messages)]
+            (T.write (.. repository.root :/.tasks/002-b.md) ["# B" "" ""])
+            (T.press :r)
+            (assert (vim.wait 3000 #(T.has (T.text) "#2 B") 10) (T.text))
+            (assert (= said (length T.messages)) (T.said)))
           (vim.cmd.close))))))
 
 ;; #15: a newly opened panel never shows the new tasks of the repository it was last opened in.
@@ -93,6 +98,7 @@
         (assert (vim.wait 3000 #(<= 5 (vim.api.nvim_buf_line_count 0)) 10))
         (vim.api.nvim_win_set_cursor 0 [5 0])
         (core.changed) ; any agent status update redraws
+        (T.sleep 20)
         (assert (= 5 (. (vim.api.nvim_win_get_cursor 0) 1)) "The cursor must stay on the chosen row")
         (vim.cmd.close)))
 
@@ -184,5 +190,56 @@
           (T.press "]")
           (set vim.o.lines lines))
         (vim.cmd.close)))))
+
+(T.issue :many-tasks
+  (fn []
+    (local repository (T.open_repository))
+    (ui.setup)
+
+    (T.case "opening the panel counts every task's files, a few at a time and without a redraw for each"
+      (fn []
+        (for [i 1 20] (T.prepare repository (.. "Task " i)))
+        (T.sleep)
+        (let [run core.run
+              clear vim.api.nvim_buf_clear_namespace
+              refresh core.refresh]
+          (var (running most redraws) (values 0 0 0))
+          (T.stub core :run (fn [...]
+                              (set running (+ running 1))
+                              (set most (math.max most running))
+                              (let [(ok result) (pcall run ...)]
+                                (set running (- running 1))
+                                (if ok result (error result 0)))))
+          (T.stub vim.api :nvim_buf_clear_namespace (fn [...]
+                                                      (set redraws (+ redraws 1))
+                                                      (clear ...)))
+          (T.stub core :refresh #(if (= 3 $.number) (error "one task is broken" 0) (refresh $)))
+          (ui.dashboard)
+          (assert (< redraws 5) (.. "Redraws while opening: " redraws))
+          (assert (vim.wait 5000 #(: (vim.iter (vim.tbl_values core.workspaces)) :all
+                                     #(or $.files (= 3 $.number))) 5) "Every task but the broken one is counted")
+          (assert (T.notified "one task is broken"))
+          (assert (<= most 9) (.. "Git processes at once: " most))) ; the panel reads the tasks meanwhile
+        (vim.cmd.close)))))
+
+(T.issue :last-task
+  (fn []
+    (local repository (T.open_repository))
+    (ui.setup)
+
+    (T.case "a key on the empty panel does not act on the task that was there"
+      (fn []
+        (let [task (tasks.create repository "The only one")
+              shows (fn [text] (assert (vim.wait 3000 #(T.has (T.text) text) 10) (T.text)))]
+          (ui.dashboard)
+          (shows "The only one")
+          (core.delete_pending task)
+          (T.press :r)
+          (shows "No tasks yet")
+          (assert (not (T.has (T.text) "page")) (T.text))
+          (T.press :v)
+          (T.sleep)
+          (assert (= :taskbay vim.bo.filetype) (.. "Opened " (vim.api.nvim_buf_get_name 0)))
+          (T.press :q))))))
 
 (T.done "regressions: panel (#13, #15, #69, #71, #78)")

@@ -140,7 +140,7 @@
   (let [body (or ?body "")
         args [:issue :create :--repo (slug repo) :--title title :--body-file "-"]
         url (vim.trim (gh args repo.root body true))
-        number (tonumber (or (url:match (.. "^https?://" (vim.pesc (slug repo)) "/issues/(%d+)$")) ""))]
+        number (tonumber (url:match (.. "^https?://" (vim.pesc (slug repo)) "/issues/(%d+)$")))]
     (assert (valid-id? number) (.. "Unexpected issue URL; inspect GitHub before retrying: " url))
     {:source :github
      :host repo.host
@@ -162,12 +162,12 @@
                             :--json "number,url,state,headRefName,isCrossRepository"]
                            repo.root nil true))]
     (accumulate [found nil _ raw (ipairs listed) &until found]
-      (when (and (= :table (type raw)) (not= true raw.isCrossRepository)) (normalise-pr raw)))))
+      (when (not= true raw.isCrossRepository) (normalise-pr raw)))))
 
 (fn M.create_pr [repo opts]
   (let [output (gh [:pr :create :--repo (slug repo) :--head opts.head :--base opts.base
                     :--title opts.title :--body-file "-"]
-                   repo.root (or opts.body "") true)
+                   repo.root opts.body true)
         url (output:match (.. "https?://" (vim.pesc (slug repo)) "/pull/%d+"))
         number (and url (tonumber (url:match "/pull/(%d+)$")))]
     (assert (valid-id? number) (.. "Unexpected PR URL; inspect GitHub before retrying: " (vim.trim output)))

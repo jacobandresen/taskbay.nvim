@@ -82,13 +82,11 @@
   {:NVIM_PI_STATUS status-file :NVIM_PI_RUN run})
 
 (fn M.session_matches [file workspace]
-  (case (pcall #(let [header (vim.json.decode (or (. (vim.fn.readfile file "" 1) 1) ""))]
-                  (and (= :table (type header)) (= :session header.type)
-                       (= :string (type header.cwd))
-                       (= workspace.path ((. (core) :real) header.cwd))
-                       (= workspace.session header.id))))
-    (true matches) matches
-    _ false))
+  (let [(ok matches) (pcall #(let [header (vim.json.decode (. (vim.fn.readfile file "" 1) 1))]
+                               (and (= :session header.type)
+                                    (= workspace.path ((. (core) :real) header.cwd))
+                                    (= workspace.session header.id))))]
+    (and ok matches)))
 
 (fn M.terminal [] (base-command (options)))
 

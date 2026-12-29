@@ -30,7 +30,7 @@
     argv))
 
 (fn diff-lines [stdout]
-  (let [lines (vim.split stdout "\n" {:plain true})]
+  (let [lines (vim.split stdout "\n")]
     (if (= "" stdout)
         ["No textual diff (the file may have changed since refresh)."]
         (< max-preview-lines (length lines))

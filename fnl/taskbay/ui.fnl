@@ -39,14 +39,13 @@
 ;; The main tab names its checkout and branch.
 (fn main-label [tab]
   (when (= tab (core.main_tab))
-    (let [root (vim.fs.root (vim.fn.getcwd -1 (vim.api.nvim_tabpage_get_number tab)) :.git)
-          home (and root (core.home root))
+    (let [home (core.home (vim.fs.root (vim.fn.getcwd -1 (vim.api.nvim_tabpage_get_number tab)) :.git))
           branch (and home (core.branch home))]
       (when branch (.. " " (vim.fs.basename home) " " branch)))))
 
 (fn task-label [workspace current budget]
   (let [status (core.status workspace)
-        title (vim.trim (core.clean (or workspace.title "")))]
+        title (vim.trim (core.clean workspace.title))]
     (.. (icon status) " " (core.ref workspace true) " "
         (if (= "" title) (.. :task- workspace.number) (picker.clip title budget))
         (if current (.. "  " status) ""))))
@@ -271,7 +270,7 @@
         glyph (case (pcall core.remote) (where (true driver) driver.glyph) driver.glyph _ "")
         closed (= :closed (: (tostring meta.state) :lower))]
     (.. (if issue (.. "  " glyph " #" issue (if closed " closed" "")) "")
-        (if (and (not entry.pending) entry.pr entry.pr.number) (.. "  PR #" entry.pr.number) ""))))
+        (if entry.pr (.. "  PR #" entry.pr.number) ""))))
 
 ;; A row, as picker.write_rows takes it.
 (fn entry-row [index entry width]
@@ -302,7 +301,7 @@
          [link]])))
 
 (fn finished? [entry]
-  (and (not entry.pending) (= :finished (core.status entry))))
+  (and entry.finished (not (core.live_job entry))))
 
 ;; Turn to the page that shows rows (a list) around the entry current-id.
 (fn turn-page [rows current-id]
@@ -336,7 +335,6 @@
         cursor-id (accumulate [id nil _ win (ipairs wins)]
                     (let [entry (. dashboard-rows (cursor-row win))]
                       (and entry (entry-id entry))))
-        revealing reveal-id
         current-id (or reveal-id cursor-id)
         all (entries)
         ;; Unfinished tasks first, each group in list order.
@@ -358,9 +356,8 @@
           (when (= id cursor-id) (set under-cursor row))))
       ;; A reveal before its row loaded (panel closed at write time) survives until it can apply;
       ;; meanwhile the cursor stays on its row, so keys act on the task the user chose.
-      (if (and revealing (not selected))
-          (set selected under-cursor)
-          (set reveal-id nil))
+      (if selected (set reveal-id nil)
+          (set selected under-cursor))
       (when (= 0 (length all)) (table.insert rows [[(empty-line)]]))
       (picker.write_rows dashboard rows)
       (each [_ win (ipairs wins)]
@@ -413,7 +410,6 @@
                          (error problem 0))
                        (core.info (.. "Prepared " (tasks.label workspace) "; start it with p in "
                                       (core.key :panel) " when a slot is free"))))
-                   (core.refresh workspace)
                    (core.changed))))))
 
 ;; A written task becomes selectable in the workspace panel immediately: the
@@ -484,9 +480,19 @@
   (set paged true)
   (draw))
 
-(fn refresh-panel [?workspaces]
-  (each [_ workspace (ipairs (or ?workspaces (ordered)))]
-    (core.task #(core.refresh workspace)))
+;; Eight at a time: each runs Git, and there may be hundreds.
+(fn refresh-all [workspaces]
+  (let [waiting (vim.iter workspaces)]
+    (fn work []
+      (case (waiting:next)
+        workspace (do
+                    (case (pcall core.refresh workspace)
+                      (false problem) (core.notify (core.plain_error problem)))
+                    (work))))
+    (for [_ 1 8] (core.task work))))
+
+(fn refresh-panel []
+  (refresh-all (ordered))
   (reload)
   (draw))
 
@@ -523,7 +529,7 @@
               :X [(on-row delete-entry delete-entry) "Delete Task"]
               :n [(popup #(new-task nil true)) "New Task"]
               :P [(popup plan.open) "Plan Tasks"]
-              :r [#(refresh-panel) :Refresh]
+              :r [refresh-panel :Refresh]
               "?" [#(picker.show " Taskbay Keys " (help-lines)) :Help]
               :q [vim.cmd.close :Close]
               :<Esc> [vim.cmd.close :Close]
@@ -559,12 +565,10 @@
 ;; The row a new panel lands on: the current tab's task, else the one the buffer belongs to.
 (fn initial-reveal [workspaces ?origin-id]
   (let [current (core.current)]
-    (if (and current (vim.tbl_contains workspaces current)) current.id
+    (if current current.id
         ?origin-id
         (or (accumulate [id nil _ workspace (ipairs workspaces) &until id]
-              (when (and (or (= :local workspace.source) workspace.host)
-                         (= ?origin-id (tasks.identity workspace)))
-                workspace.id))
+              (when (= ?origin-id (tasks.identity workspace)) workspace.id))
             (when (vim.startswith ?origin-id "local:")
               (.. "new:" (?origin-id:match "#(%d+)$")))))))
 
@@ -598,7 +602,7 @@
     (map-panel win)
     (core.on :CursorMoved {:buffer dashboard} on-panel-cursor)
     (set reveal-id (or ?reveal (initial-reveal initial origin-id)))
-    (refresh-panel initial)))
+    (refresh-panel)))
 
 ;; reveal: the row to land on ("new:<number>" for a task just written); else the current task's.
 (fn M.dashboard [?reveal]

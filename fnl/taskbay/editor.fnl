@@ -16,8 +16,8 @@
 (fn M.read_baseline [?path]
   (assert (and ?path (vim.uv.fs_stat ?path))
           "Draft baseline is missing; use :TaskbayReload to reload explicitly")
-  (let [(ok data) (pcall core.read_json ?path)]
-    (assert (and ok (= :table (type data)) (not (vim.islist data)) (= :table (type data.target)))
+  (let [(_ data) (pcall core.read_json ?path)]
+    (assert (and (= :table (type data)) (= :table (type data.target)))
             "Draft baseline is corrupt; use :TaskbayReload to reload explicitly")
     data))
 
@@ -38,7 +38,7 @@
     (case (: (vim.iter (vim.fn.win_findbuf buf)) :find #(= tab (vim.api.nvim_win_get_tabpage $)))
       win (vim.api.nvim_set_current_win win)
       _ (do
-          (when (and ?beside (not (and vim.b.taskbay_main (= :nofile vim.bo.buftype))))
+          (when (and ?beside (not= :nofile vim.bo.buftype)) ; a new tab's placeholder gives way
             (vim.cmd "botright vsplit"))
           (vim.api.nvim_win_set_buf 0 buf)))))
 
@@ -81,9 +81,7 @@
 ;; Task buffers (Task tab) showing this target.
 (fn task-buffers [target]
   (let [id (identity target)]
-    (vim.tbl_filter (fn [buf]
-                      (let [draft (. vim.b buf :taskbay_task)]
-                        (if (and draft draft.target) (= id (identity draft.target)) false)))
+    (vim.tbl_filter #(let [draft (. vim.b $ :taskbay_task)] (and draft (= id (identity draft.target))))
                     (vim.api.nvim_list_bufs))))
 
 ;; Only the fields edited since the buffer was rendered replace the stored ones: a Fields buffer
@@ -164,15 +162,14 @@
                      (when value (.. key ": " (core.clean value)))))]
     (fn add [key text] (table.insert lines (.. key ": " text)))
     (fn add-list [key values*]
-      (add key (table.concat (vim.tbl_map field-value (or values* [])) ", ")))
-    (each [_ relation (ipairs (or fields.relations []))]
-      (when (not (. kind-text relation.kind))
-        (error (.. "Unknown relation kind: " (tostring relation.kind))))
+      (add key (table.concat (vim.tbl_map field-value values*) ", ")))
+    (each [_ relation (ipairs fields.relations)]
+      (assert (. kind-text relation.kind) (.. "Unknown relation kind: " (tostring relation.kind)))
       (table.insert (. by-kind relation.kind) relation.target))
     (add-list :labels fields.labels)
     (add-list :assignees fields.assignees)
     (add :milestone (core.clean fields.milestone))
-    (add :state (or fields.state :open))
+    (add :state fields.state)
     (each [_ kind (ipairs kinds)] (add-list (line-key kind) (. by-kind kind)))
     (when (< 0 (length readonly))
       (vim.list_extend lines ["" "---  read only"])
@@ -184,7 +181,7 @@
         kept (: (.. "," text) :gsub "(,%s*)\"([^\"]*,[^\"]*)\""
                 #(.. $1 (pick-values 1 ($2:gsub "," "\0"))))
         values* (vim.tbl_map #(vim.trim (pick-values 1 ($:gsub "%z" ",")))
-                             (vim.split kept "," {:plain true}))]
+                             (vim.split kept ","))]
     (vim.list.unique (vim.tbl_filter #(not= "" $) values*))))
 
 (fn read-state [text]
@@ -200,8 +197,7 @@
       (let [line (vim.trim raw)]
         (when (and (not= "" line) (not (line:match "^#")))
           (let [(key rest) (line:match "^([%a%-_]+)%s*:%s*(.*)$")]
-            (when (not key)
-              (error (.. "Fields lines look like 'key: values' — fix or delete: " line)))
+            (assert key (.. "Fields lines look like 'key: values' — fix or delete: " line))
             (case key
               (where (or :labels :assignees)) (tset result key (split-values rest))
               :milestone (set result.milestone (if (not= "" rest) rest))
@@ -218,9 +214,8 @@
     (vim.api.nvim_buf_clear_namespace buf ns 0 -1)
     (let [lines (icollect [_ {: kind : target} (ipairs (. (M.fields target) :relations))]
                   [[(.. "↳ " (. kind-text kind) " " target) :Comment]])]
-      (when (< 0 (length lines))
-        (vim.api.nvim_buf_set_extmark buf ns (- (vim.api.nvim_buf_line_count buf) 1) 0
-                                      {:virt_lines lines :strict false})))))
+      (vim.api.nvim_buf_set_extmark buf ns (- (vim.api.nvim_buf_line_count buf) 1) 0
+                                    {:virt_lines lines :strict false}))))
 
 ;; The rendered values are what a save compares against: only fields edited since are written.
 (fn show-lines [buf lines]
@@ -237,7 +232,7 @@
   (show-lines buf (M.render target (M.fields target)))
   (core.info (.. "Saved fields for " (tasks.label target)))
   (each [_ task-buffer (ipairs (task-buffers target))] (M.decorate task-buffer target))
-  (when (< 0 (length (core.workspaces_of target))) (core.changed)))
+  (core.changed))
 
 (fn create-fields-buffer [name target fields]
   (let [buf (acwrite-buffer name)]
@@ -255,8 +250,8 @@
     (when (or (< existing 0) (not (. vim.bo buf :modified))) (show-lines buf lines))
     (tset (. vim.bo buf) :filetype :text)
     (show-buffer buf)
-    (when (and (= 1 (. (vim.api.nvim_win_get_cursor 0) 1)) (<= 3 (length lines)))
-      (vim.api.nvim_win_set_cursor 0 [3 0]))
+    (when (= 1 (vim.fn.line "."))
+      (vim.api.nvim_win_set_cursor 0 [(math.min 3 (vim.api.nvim_buf_line_count buf)) 0]))
     ;; Tab flips back to the Task tab, matching Tab in the Task tab.
     (core.winbar buf "  Fields  ·  :write save  ·  Tab task ")
     (vim.keymap.set :n :<Tab> #(M.close_fields target) {:buffer buf :nowait true :desc "Task Tab"})))
@@ -275,14 +270,12 @@
 
 ;; Return from Fields to the task's own buffer (opening it through the editor's
 ;; normal flow when it is not already loaded).
-(fn M.close_fields [?target]
-  (let [target (assert (or ?target (core.current))
-                       "Return to a task with the Task/Fields tabs open")]
-    (when (and vim.b.taskbay_fields_for vim.bo.modified)
-      (core.info "Unsaved field edits kept; run :write in Fields to save"))
-    (case (. (task-buffers target) 1)
-      buf (show-buffer buf)
-      _ (M.open target))))
+(fn M.close_fields [target]
+  (when (and vim.b.taskbay_fields_for vim.bo.modified)
+    (core.info "Unsaved field edits kept; run :write in Fields to save"))
+  (case (. (task-buffers target) 1)
+    buf (show-buffer buf)
+    _ (M.open target)))
 
 ;; The Task tab -----------------------------------------------------------------------------------
 
@@ -445,10 +438,10 @@
         existing (core.find_buffer path)
         tick (and (<= 0 existing) (vim.api.nvim_buf_get_changedtick existing))]
     (when (or (not ?reload) (confirm-reload target))
-      (let [fetched (and (not local-task) (or ?reload (not (vim.uv.fs_stat path))))]
+      (let [fetched (or ?reload (not previous))]
         (if local-task (fetch target) ; fails early on a missing or unreadable task file
             fetched (fetch-draft target path baseline existing tick previous))
-        (when (and (or ?reload fetched) (<= 0 existing) (vim.api.nvim_buf_is_loaded existing))
+        (when (and fetched (<= 0 existing) (vim.api.nvim_buf_is_loaded existing))
           (command-in existing "silent edit!")))
       (let [info (if local-task {: target} (M.read_baseline baseline))]
         (assert (= (identity info.target) (identity target)) "Task identity does not match")
@@ -633,7 +626,6 @@
         ;; After the write: Neovim puts back the window BufWriteCmd started in once it returns.
         (when ?on-created (vim.schedule #(?on-created target)))))
     (set write (core.on :BufWriteCmd {:buffer buf} (fn [event] (core.task #(create event)))))
-    (vim.api.nvim_win_set_cursor 0 [1 2])
     (vim.schedule #(when (= buf (vim.api.nvim_get_current_buf)) (vim.cmd :startinsert!)))))
 
 M

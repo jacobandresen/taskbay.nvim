@@ -134,7 +134,21 @@
                        (set done true)))
           (assert (core.stop_task workspace) "A starting agent can be stopped")
           (assert (and (vim.wait 5000 #done 10) (not (. core.jobs workspace.id)))
-                  "No agent after the stop"))))
+                  "No agent after the stop")
+          (T.await #(core.stop_wait workspace (T.start workspace))))))
+
+    (T.case "stopping a task that restarts leaves it without an agent"
+      (fn []
+        (let [workspace (prepare "Stop while restarting")
+              job (T.start workspace)]
+          (var done false)
+          (T.choose [{:match :Restart :answer "Restart with the current task"}])
+          (core.task (fn []
+                       (core.restart workspace)
+                       (set done true)))
+          (assert (vim.wait 5000 #job.exited 1))
+          (assert (core.stop_task workspace) "A restarting agent can be stopped")
+          (assert (and (vim.wait 5000 #done 10) (not (core.live_job workspace)))))))
 
     (T.case "x in a panel opened over the task's own tab closes the tab and reopens the panel"
       (fn []

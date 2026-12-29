@@ -9,27 +9,19 @@ import unittest
 
 
 class PiExtensionTest(unittest.TestCase):
-    def configure_agent(self, directory, root):
-        # The pi settings template and local models: TASKBAY_PI_AGENT_DIR, else the dotfiles' pi/agent.
-        env_dir = os.environ.get("TASKBAY_PI_AGENT_DIR")
-        source = Path(env_dir) if env_dir else root.parents[1] / "pi/agent"
-        if not (source / "settings.json.template").exists():
-            self.skipTest(f"no pi settings template in {source}")
-        settings = json.loads((source / "settings.json.template").read_text())
-        models = json.loads((source / "models.json").read_text())
-        # pi falls back to another model when the template's default is not configured: expect that one.
-        listed = [m["id"] for m in models.get("providers", {}).get(settings["defaultProvider"], {}).get("models", [])]
-        if listed and settings["defaultModel"] not in listed:
-            settings["defaultModel"] = listed[0]
-        (Path(directory) / "settings.json").write_text(json.dumps(settings))
-        (Path(directory) / "models.json").write_text(json.dumps(models))
-        return f"{settings['defaultProvider']}/{settings['defaultModel']}"
+    def configure_agent(self, directory):
+        """Lists a model, without which pi has none to report; it is never called."""
+        models = {"baseUrl": "http://127.0.0.1:9/v1", "api": "openai-completions", "apiKey": "none",
+                  "models": [{"id": "test"}]}
+        (Path(directory) / "settings.json").write_text(json.dumps({"defaultProvider": "local", "defaultModel": "test"}))
+        (Path(directory) / "models.json").write_text(json.dumps({"providers": {"local": models}}))
+        return "local/test"
 
     @unittest.skipUnless(shutil.which("pi"), "pi is not installed")
     def test_lifecycle_contract(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory(prefix="pi-contract-test-") as directory:
-            self.configure_agent(directory, root)
+            self.configure_agent(directory)
             result = subprocess.run(
                 ["pi", "--mode", "rpc", "--offline", "-na", "-ne", "-ns", "-np",
                  "--no-mcp", "--no-session", "-e", str(root / "tests/fixtures/pi_extension_probe.ts")],
@@ -60,7 +52,7 @@ class PiExtensionTest(unittest.TestCase):
     def test_extension_loads_and_publishes_lifecycle(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory(prefix="pi-extension-test-") as directory:
-            expected_model = self.configure_agent(directory, root)
+            expected_model = self.configure_agent(directory)
             status = Path(directory) / "status.json"
             environment = {
                 **os.environ,

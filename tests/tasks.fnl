@@ -51,8 +51,8 @@
                                              2)
                             ["- [ ] first" "* [ ] third"])
             "unchecked returns up to limit trimmed unchecked items")
-    (assert (= 0 (. (tasks.actions {:body "no checklist"}) :total))
-            "Tasks may have no action list")
+    (each [_ task (ipairs [{:body "no checklist"} {}])]
+      (assert (= 0 (. (tasks.actions task) :total)) "Tasks may have no action list"))
     (let [remote-repo {:host :github.com :repo :test/repo :root repo.root}
           issue {:host :github.com :repo :test/repo :number 1 :path repo.root}]
       (each [_ call (ipairs [#(tasks.repository repo.root :github)
@@ -77,7 +77,7 @@
     (assert (= body (. (tasks.get a) :body)) "Invalid updates must leave task files intact")
     (local duplicate (task-path :001-duplicate.md))
     (core.write duplicate "# Duplicate\n\nBody\n")
-    (fails #(tasks.create repo :Another) "duplicate local task ID")
+    (fails #(tasks.create repo :Another) "Duplicate local task ID")
     (assert (not (exists? (task-path :.create.lock))) "Creation failures release their lock")
     (assert (vim.uv.fs_unlink duplicate))
     ;; A lock left by a crash must not block creation forever; a fresh one is respected.
@@ -235,7 +235,8 @@
     (local restarted (. core.jobs workspace.id))
     (local restart-prompt (prompt-of restarted.argv))
     (assert (and restart-prompt
-                 (T.has restart-prompt "A previous run stopped in this worktree"))
+                 (T.has restart-prompt "A previous run stopped in this worktree")
+                 (T.has restart-prompt "Focus on one") (not (T.has first-prompt "Focus on one")))
             "A restarted task instructs pi to pick up the existing worktree work")
     (assert (stop workspace restarted))
     (local restored
@@ -262,6 +263,7 @@
       (vim.wait 2700)
       (restore-maparg)
       (restore-notify)
+      (vim.cmd "messages clear") ; also TaskbayChanged asks for the mappings
       (assert (= 1 reports) (.. "A failing key-mapping poll reports once, got " reports)))
     ;; GitHub keys exist (and appear in which-key) only while the integration is on.
     (fn panel-buf []
@@ -339,7 +341,7 @@
     (assert (and (. (core.settings) :remote_enabled)
                  (not (vim.api.nvim_buf_is_valid (or (panel-buf) -1))))
             "Toggling must close a stale dashboard so its keys rebuild")
-    (ui.dashboard)
+    (assert (vim.wait 3000 panel-shown? 10) "and open it again")
     (assert (and (= "Export to a New GitHub Issue" (key-desc :e))
                  (= "Import GitHub Issues" (key-desc :I))
                  (= "Sync All GitHub Issues" (key-desc :S)))
@@ -550,6 +552,7 @@
                             (not (exists? own-file)))
                       10)
             (.. "X deletes a workspace with its worktree and task file: " (log)))
+    (assert (vim.wait 3000 #(T.has (last-message) "Deleted repo/4-my-own-task") 10) (last-message))
     (set core.choose choose)
     (local fresh (.. temp "/fresh"))
     (vim.fn.mkdir fresh :p)
@@ -589,6 +592,10 @@
     (fn received? [...]
       (let [pasted (T.received workspace)]
         (accumulate [ok true _ needle (ipairs [...]) &until (not ok)] (T.has pasted needle))))
+    (set job.activity :idle)
+    (core.continue workspace)
+    (assert (vim.wait 3000 #(received? "Continue this task where you left off") 10))
+    (assert (not (received? :/compact)) "Too early to compact")
     (tasks.update task task.title
                   (.. "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n" (string.rep :x 1600)))
     (set job.activity :idle)
@@ -596,6 +603,7 @@
     (assert (vim.wait 3000 #(received? "Next unchecked actions:\n- [ ] four" :/compact) 10)
             (.. "continue must include next unchecked items and /compact hint after 3 completed "
                 "steps"))
+    (assert (not (received? "left the worktree unchanged")) "It did not say so")
     (assert (await #(core.stop_wait workspace job)))
     (tasks.update task task.title (.. "- [x] one\n- [ ] two\n" (string.rep :y 1600)))
     (await #(core.start workspace)) ; resumes and sends truncated live task update

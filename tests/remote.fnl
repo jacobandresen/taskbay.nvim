@@ -65,11 +65,18 @@
         (vim.api.nvim_buf_set_lines 0 2 3 false ["labels: triage, ui"])
         (vim.cmd "silent write")
         (await #nil)
+        (vim.api.nvim_buf_set_lines 0 3 4 false ["assignees: kim"])
+        (vim.cmd "silent write")
+        (await #nil)
+        (assert (vim.deep_equal [[:triage :ui] [:kim]]
+                                (let [{: labels : assignees} (editor.fields target)] [labels assignees]))
+                "Fields show what was saved in them")
         (vim.api.nvim_set_current_buf draft)
         (set choice "Publish title, body and fields")
         (editor.publish draft)
         (await #nil)
         (assert (and (= 1 (length updates)) (= :ui (. updates 1 :changes :add_labels 1))
+                     (= :kim (. updates 1 :changes :add_assignees 1))
                      (last? "Published fake.example/team/proj#7"))
                 (.. (vim.inspect updates) (shown)))))
 
@@ -102,5 +109,108 @@
     (set choice "Sync issues")
     (await #(remote.sync_issues))
     (assert (vim.wait 5000 #(last? "Synced Fake issues: 1 imported") 10) (shown))))
+
+(T.case "a sync asks for the state it was given, and leaves a task with unsaved edits alone"
+  (fn []
+    (var asked nil)
+    (let [list driver.list]
+      (set driver.list (fn [_repo _query _limit opts]
+                         (set asked opts.state)
+                         (list))))
+    (let [task (. (await #(tasks.list (core.repository root) "Synced fake")) 1)]
+      (editor.open task)
+      (assert (vim.wait 3000 #(= task.number (?. vim.b.taskbay_task :target :number)) 10))
+      (vim.api.nvim_buf_set_lines 0 2 3 false ["Typed, not saved"])
+      (set (. issues 9 :body) "Changed on the tracker")
+      (await #(remote.sync_issues nil {:state :closed}))
+      (assert (vim.wait 5000 #(last? "kept local edits in #9") 10) (shown))
+      (assert (= :closed asked))
+      (assert (and vim.bo.modified (= "Typed, not saved" (vim.fn.getline 3))))
+      (assert (= "Synced body" (. (tasks.get task) :body)))
+      (vim.cmd "silent edit!"))))
+
+(T.case "the import picker says what it is filtered by and what its keys do next"
+  (fn []
+    (local asked [])
+    (set vim.o.columns 160)
+    (set driver.list (fn [_repo _query limit opts]
+                       (table.insert asked {: limit :assignee opts.assignee :state opts.state})
+                       [{:number 7 :title "Tracker issue"}]))
+    (fn open [f]
+      (let [count (length asked)]
+        (f)
+        (assert (vim.wait 3000 #(and (< count (length asked)) (T.picker)) 10) (shown))
+        (T.picker)))
+    (let [{: title : hints : press} (open #(remote.import_picker nil nil 1 {:assignee "@me" :state :all}))]
+      (assert (= " Fake issues (@me, all) [1+] · team/proj " title) title)
+      (assert (= " C-o view  C-s search  C-a everyone  C-t open  C-l more " hints) hints)
+      (let [{: press} (open #(press :<C-a>))
+            {: press} (open #(press :<C-t>))
+            {: press : hints} (open #(press :<C-l>))]
+        (assert (= " C-o view  C-s search  C-a mine  C-t all " hints) hints)
+        (assert (vim.deep_equal [{:limit 1 :assignee "@me" :state :all} {:limit 1 :state :all} {:limit 1} {:limit 51}]
+                                asked)
+                (vim.inspect asked))
+        (press :q)))))
+
+(T.case "the import picker's preview shows the issue's facts"
+  (fn []
+    (set (. issues 7 :milestone) "1.0")
+    (remote.import_picker)
+    (assert (vim.wait 3000 #(?. (T.picker) :shown) 10) (shown))
+    (let [{: press} (T.picker)
+          facts "> state: open  ·  author: @kim  ·  labels: triage  ·  milestone: 1.0  ·  comments: 2"]
+      (assert (vim.wait 3000 #(T.has (. (T.picker) :shown) facts) 10) (. (T.picker) :shown))
+      (press :q))
+    (let [{: body : comments} (. issues 7)]
+      (set (. issues 7 :body) " \n")
+      (set (. issues 7 :comments) 0)
+      (remote.import_picker)
+      (assert (vim.wait 3000 #(T.has (or (?. (T.picker) :shown) "") "_No description._") 10))
+      (assert (not (T.has (. (T.picker) :shown) :comments)) "None are not counted")
+      ((. (T.picker) :press) :q)
+      (set (. issues 7 :body) body)
+      (set (. issues 7 :comments) comments))))
+
+(T.case "the fields a task had before it was exported are kept by a sync"
+  (fn []
+    (let [task (await #(tasks.create (core.repository root) "Has fields"))]
+      (tasks.set_meta task {:labels [:local]})
+      (set choice "Create Fake issue")
+      (await #(remote.export_task task))
+      (assert (vim.wait 3000 #(= "fake.example/team/proj#8" (. (tasks.get_meta task) :origin)) 10) (shown))
+      (set driver.list #[(. issues 8)])
+      (set choice "Sync issues")
+      (await #(remote.sync_issues))
+      (assert (vim.wait 3000 #(T.has (. messages (length messages)) "Synced Fake") 10) (shown))
+      (assert (vim.deep_equal [:local] (. (tasks.get_meta task) :labels))))))
+
+(T.case "a sync asks for the state of open pull requests only"
+  (fn []
+    (let [asked []
+          workspace #{:id $1 :source :local :task_root root :path root :pr {:number $2 :state $3}}]
+      (each [number state (ipairs [:open :merged :closed])]
+        (tset core.workspaces state (workspace state number state)))
+      (set driver.pr_status (fn [_ number]
+                              (table.insert asked number)
+                              {: number :state :open}))
+      (let [counts (await #(core.sync_prs {: root}))]
+        (assert (vim.deep_equal [[1] {:merged 0 :closed 0}] [asked counts]) (vim.inspect [asked counts])))
+      (set driver.pr_status nil)
+      (each [_ state (ipairs [:open :merged :closed])] (tset core.workspaces state nil)))))
+
+(T.case "in a local task's tab a bare import picks an issue; only local tasks are exported"
+  (fn []
+    (var picked 0)
+    (set core.workspaces.here {:id :here :source :local :path root :number 1})
+    (set vim.t.taskbay_workspace :here)
+    (let [restore (T.stub remote :import_picker #(set picked (+ picked 1)))]
+      (remote.import_task)
+      (restore))
+    (set vim.t.taskbay_workspace nil)
+    (set core.workspaces.here nil)
+    (assert (= 1 picked))
+    (remote.export_task {:source :fake :host :fake.example :repo :team/proj :number 7})
+    (assert (vim.wait 3000 #(last? "Open a local task") 10) (shown))))
 
 (T.done "taskbay remote: a second tracker driver serves drafts, fields, publish, import and export")

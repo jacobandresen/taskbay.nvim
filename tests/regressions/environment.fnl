@@ -31,6 +31,31 @@
         (T.await #(core.run [:sh :-c "test $(ps -o sid= -p $$) -eq $$ && test $GIT_TERMINAL_PROMPT = 0"]
                             repository.root))))))
 
+(T.issue :git-settings
+  (fn []
+    (local repository (T.create_repository :repo {:f [:a] :g [:a]}))
+    (local config (.. T.temp :/gitconfig))
+    (T.write config ["[color]" "ui = always" "[column]" "ui = always" "[core]" "editor = false" "pager = false"
+                     "[status]" "showUntrackedFiles = no" "branch = true" "[merge]" "ff = only"
+                     "[diff]" "external = false" "noprefix = true" "relative = true" "ignoreSubmodules = all"
+                     "[commit]" "verbose = true" "cleanup = scissors" "[push]" "default = nothing"])
+
+    (T.case "a user's Git settings do not change what is counted, shown or landed"
+      (fn []
+        (set vim.env.GIT_CONFIG_GLOBAL config)
+        (let [workspace (T.prepare repository :Configured)]
+          (each [_ name (ipairs [:/f :/g])] (T.write (.. workspace.path name) [:b]))
+          (T.write (.. workspace.path :/new.txt) [:new])
+          (T.git repository.root :commit :-q :--allow-empty :-m "main moves on")
+          (T.await #(core.refresh workspace))
+          (assert (= 3 workspace.files) (vim.inspect workspace.files))
+          (assert (vim.deep_equal ["M [unstaged] f" "M [unstaged] g" "? [untracked] new.txt"]
+                                  (vim.tbl_map #$.text (T.await #(core.files workspace)))))
+          (T.finish workspace "Commit and merge")
+          (assert (vim.uv.fs_stat (.. repository.root :/new.txt)))
+          (assert (= 0 (length (T.await #(core.files workspace))))))
+        (set vim.env.GIT_CONFIG_GLOBAL nil)))))
+
 (T.issue :rerere
   (fn []
     (local repository (T.create_repository :repo {:f [:a]}))
@@ -63,7 +88,53 @@
               before (vim.uv.now)]
           (T.choose [{:match :Finish :answer "Commit and merge"} {:match :started :answer :Cancel}])
           (T.await #(core.finish workspace))
-          (assert (< (- (vim.uv.now) before) 10000)))))))
+          (assert (< (- (vim.uv.now) before) 10000)))))
+
+    (T.case "nor does a Git hook's process keep the finish waiting"
+      (fn []
+        (T.configure {:finish_check :true})
+        (T.hook repository :post-commit "sleep 20 &")
+        (let [workspace (T.prepare repository "Hook leaves a process")
+              before (vim.uv.now)]
+          (T.write (.. workspace.path :/new.txt) [:new])
+          (T.finish workspace "Commit and merge")
+          (assert (and workspace.finished (< (- (vim.uv.now) before) 10000))))))))
+
+(T.issue :killed
+  (fn []
+    (local repository (T.open_repository))
+    (fn run [command ?timeout]
+      (let [result (T.await #(core.run [:sh :-c command] repository.root true nil ?timeout))]
+        result.code))
+
+    (T.case "a check killed by a signal has not passed"
+      (fn []
+        (T.configure {:finish_check "kill -9 $$"})
+        (let [workspace (T.prepare repository "Check killed")]
+          (T.choose [{:match :Finish :answer "Commit and merge"} {:match "exit code 137" :answer :Cancel}])
+          (T.await #(core.finish workspace))
+          (assert (not workspace.finished)))))
+
+    (T.case "a task whose commit was killed is not finished"
+      (fn []
+        (T.configure {:finish_check :true})
+        (T.hook repository :pre-commit "kill -9 $PPID")
+        (let [workspace (T.prepare repository "Commit killed")]
+          (T.write (.. workspace.path :/work.txt) [:work])
+          (T.fails #(T.finish workspace "Commit and merge") "git failed (137)")
+          (assert (and (not workspace.finished) (vim.uv.fs_stat (.. workspace.path :/work.txt)))))))
+
+    (T.case "a timeout ends all that a command started, also what ignores the polite request"
+      (fn []
+        (let [pids (.. T.temp :/pids)
+              gone? #(= nil (vim.uv.kill (tonumber $) 0))]
+          (assert (= 124 (run (.. "sleep 30 & echo $! > " pids "; wait") 200)))
+          (assert (= 124 (run (.. "trap '' TERM; echo $$ >> " pids "; while :; do sleep 0.1; done") 200)))
+          (assert (= 124 (run (.. "trap 'echo > " pids ".clean; exit' TERM; while :; do sleep 0.1; done") 200)))
+          (assert (vim.uv.fs_stat (.. pids :.clean)) "Asked politely, a command can clean up")
+          (let [started (vim.fn.readfile pids)]
+            (assert (= 2 (length started)))
+            (assert (vim.wait 3000 #(: (vim.iter started) :all gone?) 10) (vim.inspect started))))))))
 
 (T.issue :missing-worktrees
   (fn []
@@ -161,7 +232,7 @@
         (let [workspace (T.prepare repository "Broken PR")
               path (.. (core.directory workspace) :/workspace.json)
               record (T.saved workspace)]
-          (each [field value (pairs {:pr {:number {}} :source "no driver"})]
+          (each [field value (pairs {:pr {:number {}} :source "no driver" :task_root 5})]
             (core.write path (vim.json.encode (vim.tbl_extend :force record {field value})))
             (let [again (T.load_core)]
               (set T.messages [])
@@ -188,6 +259,9 @@
             (T.finish workspace "Commit and merge")
             (assert (vim.uv.fs_stat (.. repository.root :/new.txt)))
             (T.await #(core.delete workspace))))))
+
+    (T.case "a failed command that explains itself on standard output is quoted"
+      #(T.fails #(T.await #(core.run [:sh :-c "echo the reason; exit 3"])) "sh failed (3): the reason"))
 
     (T.case "a command in a directory that is gone says so"
       #(T.fails #(T.await #(core.run [:true] (.. T.temp :/gone))) "Directory is missing"))))

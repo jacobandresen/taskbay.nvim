@@ -177,22 +177,46 @@
 (T.case "a sync follows what changed on GitHub and keeps what changed here"
   (fn []
     (let [(root gh) (open (issue 1 "Follows") (issue 2 "Edited here") (issue 3 "Edited on both sides")
-                          (issue 4 "Deleted on GitHub"))]
-      (sync "4 imported")
-      (let [[_ two three] (local-tasks root)]
-        (each [_ task (ipairs [two three])] (edit-file root task #($:gsub "Body%." "Mine."))))
+                          (issue 4 "Deleted on GitHub") (issue 5 "Edited here, renamed there"))]
+      (sync "5 imported")
+      (let [[_ two three _ five] (local-tasks root)]
+        (each [_ task (ipairs [two three five])] (edit-file root task #($:gsub "Body%." "Mine."))))
       (gh.change (fn [issues]
                    (set issues.1.title "Follows, renamed 😀")
                    (set issues.1.state :CLOSED)
                    (set issues.3.body :Theirs.)
+                   (set issues.5.title "Renamed there")
                    (tset issues :4 nil)))
-      (sync "kept local edits in #3")
-      (let [[one two three four] (local-tasks root)]
+      (sync "kept local edits in #3, #5")
+      (let [[one two three four five] (local-tasks root)]
         (assert (and (= "Follows, renamed 😀" one.title) (= :closed one.meta.state)) (vim.inspect one))
-        (each [_ task (ipairs [two three])]
+        (each [_ task (ipairs [two three five])]
           (assert (T.has (T.read_bytes (.. root :/.tasks/ task.task_file)) :Mine.) task.title))
         (assert (= "Deleted on GitHub" four.title)))
       (assert (= 0 (length (gh.calls :edit))) "A sync never writes to GitHub"))))
+
+(T.case "a task imported before syncs were recorded follows its issue"
+  (fn []
+    (let [(root gh) (open (issue 1 "Old import"))]
+      (import 1)
+      (let [[task] (local-tasks root)
+            meta (tasks.get_meta task)]
+        (set (meta.synced meta.synced_fields) nil)
+        (tasks.set_meta task meta))
+      (gh.change #(set $.1.title "Renamed there"))
+      (sync "1 updated")
+      (assert (= "Renamed there" (. (local-tasks root) 1 :title))))))
+
+(T.case "copies of one issue are named in order"
+  (fn []
+    (let [(root) (open (issue 1 "Often copied"))
+          repo (T.await #(tasks.repository root :local))]
+      (import 1)
+      (let [meta (tasks.get_meta (. (local-tasks root) 1))]
+        (each [_ number (ipairs [1000 999])]
+          (T.write (.. root :/.tasks/ number :-copy.md) ["# Copy" "" ""])
+          (tasks.set_meta {:source :local : root :repo repo.repo : number} meta)))
+      (says #(remote.import_task "#1") "as local #1, #999, #1000"))))
 
 (T.case "a sync that fails changes nothing, and works when repeated"
   (fn []
@@ -236,7 +260,7 @@
       (values buf target))))
 
 (fn publish [buf text ?before]
-  (T.choose [{:match "Publish this draft" :answer "Publish title, body and fields" :before ?before}])
+  (T.choose [{:match "\nFields: " :answer "Publish title, body and fields" :before ?before}])
   (says #(editor.publish buf) text))
 
 (T.case "a label GitHub does not know stops the publish; the draft can be published once it exists"
