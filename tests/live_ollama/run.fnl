@@ -9,7 +9,7 @@
 (local here (vim.fn.fnamemodify (: (. (debug.getinfo 1 :S) :source) :sub 2) ":p:h"))
 (local root (vim.fn.fnamemodify (.. here "/../../..") ":p:h"))
 (local examples-dir (.. root :/tests/live_ollama/examples))
-(local dotfiles-pi (.. (uv.os_homedir) :/dotfiles/pi/agent))
+(local pi-agent-dir (or vim.env.PI_CODING_AGENT_DIR (.. (uv.os_homedir) :/.pi/agent)))
 (local ollama-url (or vim.env.OLLAMA_URL "http://127.0.0.1:11434/v1"))
 (local ollama-tags (.. (ollama-url:gsub "/v1$" "") :/api/tags))
 (local ollama-model (or vim.env.OLLAMA_MODEL :ministral))
@@ -53,14 +53,16 @@
 
 (fn configure-pi-dir [agent-dir]
   (vim.fn.mkdir agent-dir :p)
-  (if (uv.fs_stat dotfiles-pi)
+  (if (uv.fs_stat (.. pi-agent-dir :/models.json))
       (do
         (each [_ name (ipairs [:models.json :AGENTS.md])]
-          (let [src (.. dotfiles-pi "/" name)]
-            (when (uv.fs_stat src) (sh [:cp src (.. agent-dir "/" name)]))))
-        (let [tpl (.. dotfiles-pi :/settings.json.template)
-              settings (if (uv.fs_stat tpl)
-                           (vim.json.decode (table.concat (vim.fn.readfile tpl) "\n"))
+          (let [src (.. pi-agent-dir "/" name)]
+            (when (uv.fs_stat src) (sh [:cp :-L src (.. agent-dir "/" name)]))))
+        (let [skills-src (.. pi-agent-dir :/skills)]
+          (when (uv.fs_stat skills-src) (sh [:cp :-aL skills-src (.. agent-dir :/skills)])))
+        (let [src-settings (.. pi-agent-dir :/settings.json)
+              settings (if (uv.fs_stat src-settings)
+                           (vim.json.decode (table.concat (vim.fn.readfile src-settings) "\n"))
                            {})]
           (set settings.defaultProvider :ollama)
           (set settings.defaultModel ollama-model)

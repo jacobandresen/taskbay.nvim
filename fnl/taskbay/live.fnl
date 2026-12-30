@@ -13,10 +13,14 @@
 
 (fn live-settings [] (. (core.settings) :live))
 
+(fn effective-check-cmd []
+  (let [settings (core.settings)]
+    (or settings.live.check_cmd settings.finish_check)))
+
 (fn state-of [workspace]
   (when (not (. states workspace.id))
     (tset states workspace.id
-          {:enabled (. (live-settings) :enabled) :paused false :last_seq 0}))
+          {:enabled (. (live-settings) :enabled) :paused false :last_seq 0 :error_repeats 0}))
   (. states workspace.id))
 
 (fn state-dir [workspace]
@@ -32,7 +36,7 @@
         payload {:enabled state.enabled
                  :paused state.paused
                  :delay_ms cfg.delay_ms
-                 :check_wait_ms (if cfg.check_cmd 5000 0)}]
+                 :check_wait_ms (if (effective-check-cmd) 5000 0)}]
     (pcall core.write (.. (state-dir workspace) :/live.json) (vim.json.encode payload))))
 
 ;; Write live-check.json so the agent driver learns whether the latest edit compiled cleanly.
@@ -52,10 +56,14 @@
         label (safe-statusline (.. (. (core.agent) :title) " " (core.ref workspace true)))
         live-hl (if state.enabled :DiagnosticOk :Comment)
         live-btn (if state.enabled "● Live" "○ Live")
+        badge (if (not state.enabled) ""
+                  (= true state.last_check) " %#DiagnosticOk#✓"
+                  (= false state.last_check) " %#DiagnosticError#✗"
+                  "")
         pause-hl (if state.paused :DiagnosticWarn :Special)
         pause-btn (if state.paused "[▶ Resume]" "[⏸ Pause]")]
     (.. " " label "  ·  %#" live-hl "#%@v:lua.require'taskbay.live'.toggle_click@" live-btn "%X"
-        "%#WinBar#  %#" pause-hl "#%@v:lua.require'taskbay.live'.pause_click@" pause-btn "%X ")))
+        badge "%#WinBar#  %#" pause-hl "#%@v:lua.require'taskbay.live'.pause_click@" pause-btn "%X ")))
 
 (fn M.refresh_winbar [workspace]
   (let [job (. core.jobs workspace.id)]
@@ -262,8 +270,14 @@
 (fn handle-errors [workspace state path seq errs]
   (let [text (table.concat errs "\n")
         hash (vim.fn.sha256 text)]
+    (set state.last_check false)
     (M.write_check workspace seq false text)
     (if (= hash state.last_error_hash)
+        (set state.error_repeats (+ (or state.error_repeats 0) 1))
+        (do
+          (set state.last_error_hash hash)
+          (set state.error_repeats 0)))
+    (if (<= 2 state.error_repeats)
         (do
           (set state.paused true)
           (M.sync_control workspace)
@@ -271,7 +285,7 @@
           (core.warn (.. "Live paused on repeated error in " path "; fix manually or resume ("
                          (core.key :pause) ")")))
         (do
-          (set state.last_error_hash hash)
+          (M.refresh_winbar workspace)
           (core.warn (.. "Live error in " path "; stopping agent and sending diagnostics"))
           (inform-when-idle workspace path text)))))
 
@@ -287,12 +301,12 @@
   (core.task (fn []
                (let [errs []
                      names (table.concat (vim.tbl_map #$.path entries) ", ")
-                     cmd (. (live-settings) :check_cmd)]
+                     cmd (effective-check-cmd)]
                  (each [_ {: buf : path} (ipairs entries)]
                    (when (and buf (vim.api.nvim_buf_is_valid buf))
                      (vim.list_extend errs (M.collect_errors buf path))))
                  (when (and (= 0 (length errs)) cmd)
-                   (let [res (core.run [:sh :-c cmd] workspace.path true)]
+                   (let [res (core.run [:env :LC_ALL=C :sh :-c cmd] workspace.path true)]
                      (when (not= 0 res.code)
                        (let [raw (vim.trim (or (when (not= "" res.stderr) res.stderr) res.stdout))
                              lines (vim.tbl_map core.clean (vim.split raw "\r?\n"))
@@ -303,9 +317,12 @@
                        (jump-to-first-error entries errs)
                        (handle-errors workspace state names seq errs))
                      (do
+                       (set state.last_check true)
+                       (set state.error_repeats 0)
                        (when state.last_error_hash
                          (set state.last_error_hash nil)
                          (core.info (.. "Live: errors fixed in " names)))
+                       (M.refresh_winbar workspace)
                        (M.write_check workspace seq true)))))))
 
 (fn schedule-check [workspace state entries seq]
@@ -400,6 +417,7 @@
         (set state.enabled (not state.enabled))
         (when (not state.enabled)
           (set state.paused false)
+          (set state.last_check nil)
           (stop-timer state))
         (M.sync_control workspace)
         (M.refresh_winbar workspace)
@@ -441,6 +459,7 @@
             (do
               (set state.paused false)
               (set state.last_error_hash nil)
+              (set state.error_repeats 0)
               (M.sync_control workspace)
               (M.refresh_winbar workspace)
               (core.changed)

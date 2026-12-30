@@ -32,7 +32,9 @@
     (with-pi {:cmd stub.cmd :args [:--thinking :high] :provider :p :model :m}
       (fn []
         (let [argv (pi.command spec)]
-          (assert (and (vim.tbl_contains argv :--thinking) (vim.tbl_contains argv :--provider))
+          (assert (and (vim.tbl_contains argv :--thinking) (vim.tbl_contains argv :--provider)
+                       (vim.tbl_contains argv :--skill)
+                       (vim.tbl_contains argv (.. pi.dir :/skills)))
                   (vim.inspect argv)))))))
 
 (local task (tasks.create repository "Pi hardening"))

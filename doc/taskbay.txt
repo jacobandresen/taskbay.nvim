@@ -197,13 +197,17 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
 :TaskbayLive                                                    *:TaskbayLive*
     Toggle live sync on the current task tab: shows the edited implementation
     file and its companion test file in a split view alongside the visible pi
-    agent terminal, flashes changed lines, paces edits steadily
-    (`live.delay_ms`, default 2000 ms), checks Neovim LSP ERROR diagnostics
-    (with Treesitter syntax fallback), and stops and feeds errors back to the
-    agent immediately (pausing on repeated identical errors). The pi driver
-    registers a sequential `atomic_edit` tool so multi-file feature edits save
-    together and LSP checks all touched files at once. The agent winbar also
-    provides clickable Live and Pause/Resume buttons.
+    agent terminal (automatically opening a source + companion test pair on
+    blank or `.tasks/` tabs while leaving non-code files untouched), flashes
+    changed lines, paces edits steadily (`live.delay_ms`, default 2000 ms),
+    checks Neovim LSP ERROR diagnostics (with Treesitter syntax fallback and
+    `live.check_cmd` or `finish_check` under `LC_ALL=C`), shows `✓`/`✗` check
+    status next to `● Live` in the agent winbar, and stops and feeds errors
+    back to the agent immediately (pausing on the 3rd consecutive identical
+    error). The pi driver registers a sequential `atomic_edit` tool and loads
+    the bundled `taskbay-live` skill (`--skill`) so multi-file feature edits
+    save together and LSP checks all touched files at once. The agent winbar
+    also provides clickable Live and Pause/Resume buttons.
 
 :TaskbayPause                                                  *:TaskbayPause*
     Pause or resume the current task's agent for manual edits (also |F7| in

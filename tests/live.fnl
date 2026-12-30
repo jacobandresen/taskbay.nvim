@@ -110,7 +110,8 @@
     (assert (vim.wait 1000 #(let [c (read-json (state-file ws :live-check.json))]
                               (and c (= 5 c.seq) (= true c.ok)))
                       10))
-    ;; Now inject an ERROR diagnostic and watch live-check.json + paste to idle agent.
+    (assert (T.has (. vim.wo agent-win :winbar) "✓") (. vim.wo agent-win :winbar))
+    ;; Now inject an ERROR diagnostic and watch live-check.json + winbar ✗ + paste to idle agent.
     (vim.diagnostic.set diag-ns buf [{:lnum 0 :col 0 :severity vim.diagnostic.severity.ERROR :message "undefined var"}])
     (var pasted nil)
     (local restore-paste (T.stub core :paste (fn [_ text] (set pasted text) true)))
@@ -120,11 +121,17 @@
     (assert (vim.wait 1000 #(let [c (read-json (state-file ws :live-check.json))]
                               (and c (= 6 c.seq) (= false c.ok) (T.has (or c.errors "") "undefined var")))
                       10))
+    (assert (T.has (. vim.wo agent-win :winbar) "✗") (. vim.wo agent-win :winbar))
     (assert (vim.wait 1000 #(and pasted (T.has pasted "undefined var")) 10))
     (assert (T.has (said) "Live error in app.lua") (said))
-    ;; Identical error on next edit pauses Live to prevent an infinite loop.
+    ;; Identical error on 2nd edit gives one retry; 3rd consecutive identical error pauses Live.
     (set T.messages [])
     (live.on_edit ws :app.lua 7)
+    (assert (vim.wait 1000 #(T.has (said) "Live error in app.lua") 10) (said))
+    (assert (= false (. (read-json (state-file ws :live.json)) :paused))
+            "2nd identical error must allow one retry before pausing")
+    (set T.messages [])
+    (live.on_edit ws :app.lua 8)
     (assert (vim.wait 1000 #(T.has (said) "Live paused on repeated error") 10) (said))
     (assert (= true (. (read-json (state-file ws :live.json)) :paused)))
     (assert (T.has (. vim.wo agent-win :winbar) "[▶ Resume]") (. vim.wo agent-win :winbar))
@@ -166,31 +173,49 @@
       (set cfg.live {:enabled true :delay_ms 100 :check_debounce_ms 30 :check_cmd "echo bad_build >&2; exit 1"})
       (set vim.g.taskbay cfg))
     (local restore-paste3 (T.stub core :paste #true))
-    (live.on_edit ws :app.lua 8)
+    (live.on_edit ws :app.lua 9)
     (assert (vim.wait 1000 #(let [c (read-json (state-file ws :live-check.json))]
-                              (and c (= 8 c.seq) (= false c.ok) (T.has (or c.errors "") "bad_build")))
+                              (and c (= 9 c.seq) (= false c.ok) (T.has (or c.errors "") "bad_build")))
                       10))
     (restore-paste3)
     (let [cfg vim.g.taskbay]
       (set cfg.live {:enabled true :delay_ms 100 :check_debounce_ms 30 :check_cmd "true"})
       (set vim.g.taskbay cfg))
-    (live.on_edit ws :app.lua 9)
-    (assert (vim.wait 1000 #(let [c (read-json (state-file ws :live-check.json))]
-                              (and c (= 9 c.seq) (= true c.ok)))
-                      10))
-    ;; Background tab check still runs without stealing focus.
-    (vim.cmd.tabfirst)
     (live.on_edit ws :app.lua 10)
     (assert (vim.wait 1000 #(let [c (read-json (state-file ws :live-check.json))]
                               (and c (= 10 c.seq) (= true c.ok)))
+                      10))
+    ;; When live.check_cmd is nil, Live reuses finish_check if configured.
+    (let [cfg vim.g.taskbay]
+      (set cfg.live {:enabled true :delay_ms 100 :check_debounce_ms 30})
+      (set cfg.finish_check "echo finish_check_err >&2; exit 1")
+      (set vim.g.taskbay cfg))
+    (live.sync_control ws)
+    (assert (< 0 (or (. (read-json (state-file ws :live.json)) :check_wait_ms) 0))
+            "live.json must set check_wait_ms when finish_check is reused")
+    (local restore-paste-fc (T.stub core :paste #true))
+    (live.on_edit ws :app.lua 11)
+    (assert (vim.wait 1000 #(let [c (read-json (state-file ws :live-check.json))]
+                              (and c (= 11 c.seq) (= false c.ok) (T.has (or c.errors "") "finish_check_err")))
+                      10))
+    (restore-paste-fc)
+    (let [cfg vim.g.taskbay]
+      (set cfg.finish_check nil)
+      (set cfg.live {:enabled true :delay_ms 100 :check_debounce_ms 30 :check_cmd "true"})
+      (set vim.g.taskbay cfg))
+    ;; Background tab check still runs without stealing focus.
+    (vim.cmd.tabfirst)
+    (live.on_edit ws :app.lua 12)
+    (assert (vim.wait 1000 #(let [c (read-json (state-file ws :live-check.json))]
+                              (and c (= 12 c.seq) (= true c.ok)))
                       10))
     ;; Multi-file atomic edit reloads both files together and checks LSP across both buffers.
     (core.open ws)
     (T.write (.. ws.path :/helper.lua) ["return 2"])
     (T.write (.. ws.path :/app.lua) ["return 1"])
-    (live.on_edit ws :app.lua 11 [:app.lua :helper.lua])
+    (live.on_edit ws :app.lua 13 [:app.lua :helper.lua])
     (assert (vim.wait 1000 #(let [c (read-json (state-file ws :live-check.json))]
-                              (and c (= 11 c.seq) (= true c.ok)))
+                              (and c (= 13 c.seq) (= true c.ok)))
                       10))
     (local helper-buf (core.find_buffer (.. ws.path :/helper.lua)))
     (assert (<= 0 helper-buf) "Secondary file in atomic edit is loaded for LSP")
@@ -198,16 +223,16 @@
     (T.write (.. ws.path :/helper.lua) ["return 3"])
     (vim.diagnostic.set diag-ns helper-buf [{:lnum 0 :col 0 :severity vim.diagnostic.severity.ERROR :message "helper err"}])
     (local restore-paste4 (T.stub core :paste #true))
-    (live.on_edit ws :app.lua 12 [:app.lua :helper.lua])
+    (live.on_edit ws :app.lua 14 [:app.lua :helper.lua])
     (assert (vim.wait 1000 #(let [c (read-json (state-file ws :live-check.json))]
-                              (and c (= 12 c.seq) (= false c.ok) (T.has (or c.errors "") "helper err")))
+                              (and c (= 14 c.seq) (= false c.ok) (T.has (or c.errors "") "helper err")))
                       10))
     (restore-paste4)
     (vim.diagnostic.reset diag-ns helper-buf)
     ;; Secondary file with unsaved manual edits is skipped rather than overwritten.
     (vim.api.nvim_buf_set_lines helper-buf 0 1 false ["-- unsaved helper"])
     (set T.messages [])
-    (live.on_edit ws :app.lua 13 [:app.lua :helper.lua])
+    (live.on_edit ws :app.lua 15 [:app.lua :helper.lua])
     (assert (T.has (said) "Skipped live reload of helper.lua") (said))
     (vim.api.nvim_buf_call helper-buf #(vim.cmd "silent edit!"))
     ;; Toggle off via toggle_click.
