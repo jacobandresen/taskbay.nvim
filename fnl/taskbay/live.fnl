@@ -360,6 +360,38 @@
           (core.warn (.. "Switch to a task tab first (Enter in " (core.key :panel) ")"))
           nil))))
 
+(local skip-dirs {:.git true :.build true :.tasks true :lua true :node_modules true
+                  :target true :bin true :obj true :dist true})
+
+(fn find-pair [root]
+  (fn scan [dir rel-prefix depth]
+    (when (<= depth 4)
+      (var found nil)
+      (each [name kind (vim.fs.dir dir) &until found]
+        (let [rel (if (= "" rel-prefix) name (.. rel-prefix "/" name))]
+          (if (and (= :directory kind) (not (. skip-dirs name)))
+              (set found (scan (.. dir "/" name) rel (+ depth 1)))
+              (and (= :file kind) (not (ignored-impl? rel)))
+              (let [comp (M.companion root rel)]
+                (when comp (set found [rel comp]))))))
+      found))
+  (scan root "" 0))
+
+;; Ensure the 3-pane Live split (impl + companion test + pi) is populated when Live is active.
+(fn M.ensure_layout [workspace]
+  (when (and workspace (M.active workspace))
+    (let [impl-win (find-impl-window)
+          name (vim.api.nvim_buf_get_name (vim.api.nvim_win_get_buf impl-win))
+          prefix (.. workspace.path "/")]
+      (if (and (not= "" name) (vim.startswith name prefix)
+               (not (vim.startswith (name:sub (+ 1 (length prefix))) :.tasks/)))
+          (let [rel (name:sub (+ 1 (length prefix)))
+                comp (M.companion workspace.path rel)]
+            (when (and comp (not (find-test-window)))
+              (show-edit workspace name rel (.. prefix comp) comp)))
+          (case (find-pair workspace.path)
+            [rel comp] (show-edit workspace (.. prefix rel) rel (.. prefix comp) comp))))))
+
 ;; Toggle Live sync on/off for the current task tab.
 (fn M.toggle [?workspace]
   (let [workspace (require-workspace ?workspace)]
@@ -374,14 +406,7 @@
         (if state.enabled
             (do
               (when (core.live_job workspace) (core.show workspace))
-              ;; If a worktree file is already open in the code window, open its companion split immediately.
-              (let [impl-win (find-impl-window)
-                    name (vim.api.nvim_buf_get_name (vim.api.nvim_win_get_buf impl-win))
-                    prefix (.. workspace.path "/")]
-                (when (and (not= "" name) (vim.startswith name prefix))
-                  (let [rel (name:sub (+ 1 (length prefix)))
-                        comp (M.companion workspace.path rel)]
-                    (when comp (show-edit workspace name rel (.. workspace.path "/" comp) comp)))))
+              (M.ensure_layout workspace)
               (core.info (.. "Live sync on for " (tasks.label workspace) " (" (core.key :pause) " pauses)")))
             (core.info (.. "Live sync off for " (tasks.label workspace))))))))
 
