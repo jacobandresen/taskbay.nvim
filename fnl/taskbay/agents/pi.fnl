@@ -67,7 +67,7 @@
 (fn M.command [spec]
   (let [opts (options)
         argv (base-command opts)]
-    (vim.list_extend argv [:--extension (.. M.dir :/extension.ts)])
+    (vim.list_extend argv [:--extension (.. M.dir :/extension.ts) :--skill (.. M.dir :/skills)])
     (when opts.provider (vim.list_extend argv [:--provider opts.provider]))
     (when opts.model (vim.list_extend argv [:--model opts.model]))
     (vim.list_extend argv

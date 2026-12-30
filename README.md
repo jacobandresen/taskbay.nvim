@@ -112,12 +112,14 @@ make                  # compile the plugin
 make test             # the offline suite, with stand-ins for pi and gh
 make test T=core      # one test file
 make coverage         # requires 100% line coverage
-make test-live-ollama # on-demand :TaskbayLive suite against local Ollama (never runs in CI)
+make test-live-ollama   # on-demand :TaskbayLive suite against local Ollama (never runs in CI)
+make test-live-cube     # on-demand C + SDL2 spinning 3D cube visual test (never runs in CI)
+make test-live-projects # on-demand 10 from-scratch projects (T=--list; never runs in CI)
 ```
 
-`make test-live-ollama` requires `pi`, `curl`, and a local `ollama` server, plus the optional
-language toolchains for the examples it exercises (`gcc`/`pkg-config`/`sdl2`, `dotnet`, `node`/`tsc`,
-`cargo`); see `tests/live_ollama/README.md`.
+The on-demand Ollama suites require `pi`, `curl`, and a local `ollama` server, plus the optional
+language toolchains for the examples they exercise (`gcc`/`pkg-config`/`sdl2`, `dotnet`, `node`/`tsc`,
+`cargo`, `python3`); see `tests/live_ollama/README.md`.
 
 For a compiler that is not on your `PATH`, add `FENNEL="luajit path/to/fennel"`.
 `make build && python3 demo/record.py` re-records the first demo, `python3 demo/record.py plan` the

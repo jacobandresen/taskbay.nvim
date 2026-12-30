@@ -2,6 +2,19 @@
 
 All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.9.2] - 2026-12-30
+
+### Added
+
+- Bundled `taskbay-live` pi skill (`agents/pi/skills/taskbay-live/SKILL.md`), automatically loaded via `--skill` in the `pi` driver.
+- `:TaskbayLive` winbar now displays live `✓` / `✗` check badges next to `● Live`.
+- On-demand Fennel Ollama suites for greenfield code generation: `make test-live-cube` (C + SDL2 spinning 3D cube with headless PPM visual & motion verification) and `make test-live-projects` (10 from-scratch multi-platform projects with `T=--list`, `KEEP_TMP=1`, `KEEP_ON_FAIL=1`, live progress, and fast-fail on idle agents; never runs in CI).
+
+### Changed
+
+- `:TaskbayLive` now falls back to `finish_check` when `live.check_cmd` is unset, runs check commands under `LC_ALL=C` for English compiler diagnostics, and allows one extra retry before auto-pausing on the 3rd consecutive identical error.
+- Removed direct `dotfiles` paths from `tests/live_ollama/` (now reads `$PI_CODING_AGENT_DIR` / `~/.pi/agent` with a self-contained fallback).
+
 ## [0.9.1] - 2026-12-30
 
 ### Changed
@@ -509,6 +522,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.9.2]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.7.0...v0.8.0

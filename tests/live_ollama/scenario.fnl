@@ -21,7 +21,7 @@
                        :check_cmd cfg.check_cmd}
                 :pi {:provider :ollama
                      :model cfg.model
-                     :args [:-ne :-ns :-np :--no-mcp]}})
+                     :args [:-ne :-np :--no-mcp]}})
 
 (fn write-report [report]
   (set report.messages messages)
