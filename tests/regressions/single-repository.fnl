@@ -88,7 +88,7 @@
     (assert (= nil (next (mapping keys.toggle))) "Standby maps no task keys")
     (local first (+ (length T.messages) 1))
     (vim.cmd :TaskbayNew)
-    ((. (mapping keys.panel) :callback))
+    ((. (mapping keys.new) :callback))
     (assert (and (said "Taskbay requires an active Git repository." first)
                  (= (+ first 1) (length T.messages)))
             (T.said))
@@ -159,7 +159,7 @@
     (vim.cmd.cd deep)
     (ui.standby)
     (local first (+ (length T.messages) 1))
-    (vim.cmd :Taskbay)
+    (vim.cmd :TaskbayNew)
     (set vim.o.columns columns)
     (local message (. T.messages first))
     (each [_ line (ipairs (vim.split message "\n"))]
@@ -177,5 +177,45 @@
         (let [{: clip} (require :taskbay.picker)]
           (assert (= "日本…" (clip "日本日本" 6)) (clip "日本日本" 6))
           (assert (= " a…" (clip " a bcd" 4)) "The start keeps its space"))))))
+
+(T.issue :init-local-repo
+  (fn []
+    (T.case "opening task list outside Git offers initializing a local Git repo with an initial commit"
+      (fn []
+        (local project (.. temp "/fresh-app"))
+        (vim.fn.mkdir project :p)
+        (vim.fn.writefile ["# Fresh"] (.. project "/README.md"))
+        (vim.cmd.cd project)
+        (vim.cmd.enew)
+        (ui.standby)
+        ;; Cancelling leaves the folder untouched and stays in standby.
+        (T.choose [{:match "No Git repository" :answer :Cancel}])
+        (vim.cmd :Taskbay)
+        (assert (vim.wait 2000 #(= nil (vim.uv.fs_stat (.. project "/.git"))) 10))
+        (assert (= "*" (quit-nargs)) "Cancelling must stay in standby")
+        ;; Confirming initializes a local git repo with an initial commit and opens the panel.
+        (local first (+ (length T.messages) 1))
+        (T.choose [{:match "No Git repository" :answer "Initialize Git repository"}])
+        ((. (mapping keys.panel) :callback))
+        (assert (vim.wait 5000 #(= :taskbay vim.bo.filetype) 10) (T.said))
+        (assert (= "Initial commit" (T.git project :log :-1 :--pretty=%s)))
+        (assert (= "README.md" (T.git project :ls-files)))
+        (assert (= "" (T.git project :remote)) "Must stay local with no remote configured")
+        (assert (said "Initialized Git repository in" first) (T.said))
+        (assert (= :0 (quit-nargs)) "Taskbay must leave standby after initializing the repo")
+        (vim.cmd :bwipeout!)))
+
+    (T.case "initializing a local Git repo works in an empty folder"
+      (fn []
+        (local blank (.. temp "/blank-app"))
+        (vim.fn.mkdir blank :p)
+        (vim.cmd.cd blank)
+        (vim.cmd.enew)
+        (ui.standby)
+        (T.choose [{:match "No Git repository" :answer "Initialize Git repository"}])
+        (vim.cmd :Taskbay)
+        (assert (vim.wait 5000 #(= :taskbay vim.bo.filetype) 10) (T.said))
+        (assert (= "Initial commit" (T.git blank :log :-1 :--pretty=%s)))
+        (vim.cmd :bwipeout!)))))
 
 (T.done "regression #49: Taskbay starts only inside a single Git repository")

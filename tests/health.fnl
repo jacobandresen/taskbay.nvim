@@ -32,7 +32,12 @@
       (has text "ok: fennel is installed")
       (has text "ok: Compiled lua/ is up to date")
       (has text "ok: Agent is available: Pi")
+      (has text "ok: gh is installed")
       (has text "info: The issue tracker integration is off"))
+    ;; Missing gh is discovered even when remote_enabled is off.
+    (set missing {:gh true})
+    (has (check) "warn: gh is not installed")
+    (set missing {})
     (T.configure {:remote_enabled true :finish_check "make test" :worktree_setup "npm ci"})
     (let [text (check)]
       (has text "ok: gh is logged in")

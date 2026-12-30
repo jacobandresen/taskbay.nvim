@@ -66,6 +66,8 @@
                      :new :<leader>an
                      :agent :<leader>ap
                      :toggle :<F6>
+                     :pause :<F7>
+                     :live :<leader>al
                      :quit :<leader>aq
                      :stop :<leader>ax
                      :remote :<leader>aG
@@ -87,6 +89,8 @@
    :finish_check nil
    ;; a shell command run once in each new worktree, before its agent starts
    :worktree_setup nil
+   ;; live sync: follow agent edits in Neovim, pace edits, and guard with LSP/Treesitter/check_cmd
+   :live {:enabled false :delay_ms 2000 :check_debounce_ms 400 :check_cmd nil}
    ;; the coding agent driver: taskbay.agents.<agent>
    :agent :pi
    ;; true: at startup in a Git repository, the main tab shows its agent
@@ -125,6 +129,15 @@
       (check-setting (and (filled-string? settings.state_dir)
                           (not= "/" (vim.trim settings.state_dir)))
                      :state_dir "a non-empty directory path")
+      (check-setting (or (= nil user.live) (= :table (type user.live))) :live "a table")
+      (set settings.live (vim.tbl_extend :force (. (default-settings) :live) (or user.live {})))
+      (check-setting (= :boolean (type settings.live.enabled)) :live.enabled "a boolean")
+      (each [_ name (ipairs [:delay_ms :check_debounce_ms])]
+        (let [val (. settings.live name)]
+          (check-setting (and (= :number (type val)) (<= 0 val)) (.. "live." name)
+                         "a non-negative number")))
+      (check-setting (or (= nil settings.live.check_cmd) (filled-string? settings.live.check_cmd))
+                     :live.check_cmd "a shell command")
       settings)))
 
 (fn M.remote [] (tasks.remote (. (M.settings) :remote)))
@@ -482,8 +495,9 @@
         where (M.tilde path)]
     (table.sort here)
     (case (length here)
-      0 (.. "Taskbay requires an active Git repository.\n" where
-            " is not inside one. :cd into a repository (or run git init) and try again.")
+      0 (values (.. "Taskbay requires an active Git repository.\n" where
+                    " is not inside one. :cd into a repository (or run git init) and try again.")
+                :no_repo)
       1 (.. "Taskbay requires an active Git repository.\n" where " is not one, but " (. here 1)
             "/ is: :cd " (. here 1) " and try again.")
       count (.. "Taskbay requires exactly one Git repository, but " where " holds " count " ("
@@ -497,7 +511,8 @@
   (let [path (or (case (pcall M.root) (true root) root) (vim.fn.getcwd))]
     (case (pcall toplevel path)
       false (values nil "Taskbay requires Git.\nThe git command was not found on your PATH.")
-      (true nil) (values nil (no-repository-hint path))
+      (true nil) (let [(hint reason) (no-repository-hint path)]
+                   (values nil hint reason path))
       (true root)
       ;; Git is only asked when a .git lies above: this runs at every startup.
       (let [above (vim.fs.dirname root)
@@ -954,6 +969,7 @@
       ;; Registered here too: called from an autocommand (TabEnter), the window change fires none.
       (let [shown (vim.api.nvim_get_current_win)]
         (tset (. vim.w shown) :taskbay_agent job.buf)
+        ((. (require :taskbay.live) :refresh_winbar) workspace)
         (vim.schedule #(guard shown)))
       (when (not job.exited) (vim.cmd.startinsert))
       nil)))
