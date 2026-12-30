@@ -18,6 +18,8 @@
 ;; Nerd Font glyphs for agent states; the plain text always follows.
 (local glyphs {:starting ""
                :working ""
+               :finishing ""
+               :deleting ""
                :waiting ""
                :unknown ""
                :idle ""
@@ -58,7 +60,11 @@
 (fn tab-text [index tab current budget]
   (let [workspace (core.current tab)
         label (if workspace (task-label workspace current budget) (main-label tab))
-        group (if current :TabLineSel label :TabLine :TaskbayTabOther)
+        group (if current :TabLineSel
+                  (and workspace (= :error (core.status workspace))) :TaskbayTabError
+                  (and workspace (= :waiting (core.status workspace))) :TaskbayTabWaiting
+                  label :TabLine
+                  :TaskbayTabOther)
         mark (if label (.. "%#TaskbayTabMark#▎%#" group "#") "")
         select (if workspace "%%%d@v:lua.require'taskbay.ui'.tab_click@" "%%%dT")]
     (: "%%#%s#%s%s %s %s" :format group mark (select:format index)
@@ -78,6 +84,8 @@
 
 (fn M.tabs []
   (vim.api.nvim_set_hl 0 :TaskbayTabMark {:link :Special :default true})
+  (vim.api.nvim_set_hl 0 :TaskbayTabWaiting {:link :DiagnosticWarn :default true})
+  (vim.api.nvim_set_hl 0 :TaskbayTabError {:link :DiagnosticError :default true})
   (vim.api.nvim_set_hl 0 :TaskbayTabOther {:link :Comment :default true})
   (set vim.o.showtabline 2)
   (set vim.o.tabline "%!v:lua.require'taskbay.ui'.tabline()"))
@@ -131,6 +139,8 @@
                       :external :DiagnosticWarn
                       :working :DiagnosticInfo
                       :starting :DiagnosticInfo
+                      :finishing :DiagnosticInfo
+                      :deleting :DiagnosticInfo
                       :idle :DiagnosticOk
                       :new :DiagnosticHint
                       :ready :DiagnosticOk
@@ -149,10 +159,11 @@
 (fn entries []
   (let [rows (ordered)
         started (collect [_ workspace (ipairs rows)]
-                  (when (= :local workspace.source) (values (tasks.identity workspace) true)))]
-    (each [_ item (ipairs pending.items)]
-      (when (not (. started (tasks.identity item)))
-        (table.insert rows {:pending item :repo pending.repo})))
+                  (when (= :local workspace.source) (values (tasks.identity workspace) true)))
+        new (vim.tbl_filter #(not (. started (tasks.identity $))) pending.items)]
+    (table.sort new #(let [(a b) (values (plan.rank $1) (plan.rank $2))]
+                       (if (= a b) (< $1.number $2.number) (< a b))))
+    (each [_ item (ipairs new)] (table.insert rows {:pending item :repo pending.repo}))
     rows))
 
 (var reported-problems nil)
@@ -180,20 +191,43 @@
     (if (and (vim.tbl_contains [:new :ready :prepared] status) (< 0 (length (blockers entry)))) :blocked
         status)))
 
-;; Warns when entry is blocked; act runs otherwise.
+;; When entry has a single unfinished blocker whose PR is open, return that blocker's workspace.
+(fn stackable-blocker [entry]
+  (when entry.pending
+    (let [blocked-by (blockers entry)]
+      (when (= 1 (length blocked-by))
+        (let [[ws] (core.workspaces_of (. blocked-by 1))]
+          (when (and ws ws.branch (= "in review" (core.status ws))) ws))))))
+
+;; Warns when entry is blocked (or offers to stack on an in-review blocker's branch); act runs otherwise.
 (fn unless-blocked [entry act]
   (if (and entry (= :blocked (status-of entry)))
-      (core.warn (.. (tasks.label (or entry.pending entry)) " is blocked by " (plan.numbers (blockers entry))
-                     "; finish that first or remove the reference in the plan (P)"))
+      (case (stackable-blocker entry)
+        ws (core.task (fn []
+                        (let [action (.. "Stack on " ws.branch)
+                              prompt (.. (tasks.label entry.pending) " is blocked by "
+                                         (tasks.label ws) " (in review).\n\nBranch from "
+                                         ws.branch " instead of HEAD?")]
+                          (when (= action (core.choose [:Cancel action] prompt))
+                            (when (and dashboard (vim.api.nvim_buf_is_valid dashboard))
+                              (each [_ win (ipairs (vim.fn.win_findbuf dashboard))]
+                                (vim.api.nvim_win_close win false)))
+                            (M.launch entry.repo entry.pending ws.branch)))))
+        _ (core.warn (.. (tasks.label (or entry.pending entry)) " is blocked by " (plan.numbers (blockers entry))
+                         "; finish that first or remove the reference in the plan (P)")))
       (act)))
 
 (fn start-pending [entry] (M.launch entry.repo entry.pending))
 
-;; Dashboard paging: the panel shows one page of rows at a time.
+;; Dashboard paging, filter and marks: the panel shows one page of matching rows at a time.
 (var page 1)
 (var page-count 1)
 (var visible-rows [])
 (var paged false)
+(var panel-filter nil)
+(var before-filter-id nil)
+(var hide-finished false)
+(var marked {})
 
 ;; When set, the next draw focuses this entry ("new:<number>" for a task that
 ;; was just written); kept until a draw could actually land on the row.
@@ -232,7 +266,10 @@
 
 (fn set-footer []
   (each [_ win (ipairs (vim.fn.win_findbuf dashboard))]
-    (let [keys (row-keys (. dashboard-rows (cursor-row win)))
+    (let [mark-count (vim.tbl_count marked)
+          keys (if (< 0 mark-count)
+                   (: "%d marked: p start  x stop  c continue  X delete  Esc clear" :format mark-count)
+                   (row-keys (. dashboard-rows (cursor-row win))))
           footer (footer-text keys (- (vim.api.nvim_win_get_width win) 2))]
       (vim.api.nvim_win_set_config win {: footer :footer_pos :center}))))
 
@@ -243,14 +280,15 @@
      ""
      "Enter / 1-9   go to task (starts new)    p / x   start / stop"
      "c / R         continue / restart         m       finish (commit + merge)"
-     "d             diff (Ctrl-g scope)        v / f   task text / fields"
-     "X             delete task and worktree   n  new task  ·  r  refresh"
-     "P             plan (order, priority)     [ ]     pages  ·  q / ?  close"
+     "d / t         diff / run check           v / f   task text / fields"
+     "X / C         delete / prune finished    n  new task  ·  o  open URL"
+     "P / / / w     plan / filter / waiting    Tab  mark  ·  H  hide done"
+     "K / r / [ ]   stop all / refresh / page  q / ?  close / help"
      ""
      "## Global"
-     (.. (key :agent) " / " (key :toggle) "  agent  ·  " (key :new) "  new  ·  " (key :quit) "  quit")
+     (.. (key :agent) " / " (key :toggle) "  agent  ·  " (key :new) "  new  ·  " (key :diff) "  diff")
      (.. (key :task) "  task  ·  " (key :revise) "  revise (in task)  ·  " (key :stop) "  stop")
-     (.. (key :send) "  send file/selection")
+     (.. (key :send) "  send file/sel  ·  " (key :diagnostics) "  diagnostics  ·  " (key :quit) "  quit")
      ""
      "\"finished\" means merged into your checkout."
      (if (. (core.settings) :remote_enabled)
@@ -262,15 +300,32 @@
   (let [padding (math.max 1 (- 14 (vim.fn.strdisplaywidth status)))]
     (values (: "%2s  " :format index) (.. status (string.rep " " padding)) (: "%5s   " :format files))))
 
+(local check-badges {:passing " ✓" :failing " ✗" :pending " …"})
+
 ;; What a row says about its tracker: a task copied from an issue names it, and says when the
-;; issue is closed; a task with a pull request names that.
+;; issue is closed; a task with a pull request names that (and its CI check state when known).
 (fn tracker-link [entry]
   (let [meta (or (and entry.pending entry.pending.meta) {})
         issue (when (= :string (type meta.origin)) (meta.origin:match "#(%d+)$"))
         glyph (case (pcall core.remote) (where (true driver) driver.glyph) driver.glyph _ "")
         closed (= :closed (: (tostring meta.state) :lower))]
     (.. (if issue (.. "  " glyph " #" issue (if closed " closed" "")) "")
-        (if entry.pr (.. "  PR #" entry.pr.number) ""))))
+        (if entry.pr (.. "  PR #" entry.pr.number (or (. check-badges entry.pr.checks) "")) ""))))
+
+(fn task-meta [entry]
+  (if entry.pending entry.pending.meta
+      (= :local entry.source)
+      (let [item (: (vim.iter pending.items) :find #(= entry.number $.number))]
+        (or (and item item.meta) {}))
+      {}))
+
+(fn matches-filter? [entry query]
+  (let [item (or entry.pending entry)
+        {: labels : milestone} (editor.editable (task-meta entry))
+        haystack (: (table.concat [(.. "#" item.number) (core.clean item.title) (status-of entry)
+                                   (if milestone (.. "+" milestone) "") (table.concat labels " ")] " ")
+                    :lower)]
+    (not= nil (haystack:find (query:lower) 1 true))))
 
 ;; A row, as picker.write_rows takes it.
 (fn entry-row [index entry width]
@@ -280,23 +335,34 @@
         total (or (if new new.actions.total entry.actions_total) 0)
         progress (if (< 0 total) (: "  %d/%d" :format done total) "")
         link (tracker-link entry)
+        {: labels : milestone} (editor.editable (task-meta entry))
+        priority (: (vim.iter [:P1 :P2 :P3]) :find #(vim.tbl_contains labels $))
+        pri-text (if priority (.. " " priority) "")
+        raw-mile (if (and milestone (not= "" milestone)) (.. "  +" milestone) "")
         number (.. "#" (. (or new entry) :number))
-        title-width (math.max 8 (- width 28 (length number) 1 (length progress)
-                                   (vim.fn.strdisplaywidth link)))
+        fixed (+ 28 (length number) (length pri-text) 1 (length progress)
+                 (vim.fn.strdisplaywidth link))
+        ;; In narrow terminals drop the milestone before squeezing the title below 16 columns.
+        mile-text (if (< (- width fixed (vim.fn.strdisplaywidth raw-mile)) 16) "" raw-mile)
+        title-width (math.max 8 (- width fixed (vim.fn.strdisplaywidth mile-text)))
         title (picker.clip (core.clean (. (or new entry) :title)) title-width)
         files (if new "-"
                   (not= nil entry.files) (tostring entry.files)
                   entry.refreshing "..."
                   "?")
-        (index status-text files-text) (columns (if (<= index 9) index "")
+        (index status-text files-text) (columns (if (. marked (entry-id entry)) "●"
+                                                    (<= index 9) index
+                                                    "")
                                                 (.. (icon status) " " status) files)]
     (if (= :finished status)
-        [[(.. index status-text files-text number " " title progress link) :Comment]]
+        [[(.. index status-text files-text number pri-text " " title mile-text progress link) :Comment]]
         [[index :Special]
          [status-text (or (. status-groups status) :Comment)]
          [files-text (if (= 0 (or (tonumber files) 0)) :Comment)]
          [number :Comment]
+         [pri-text :DiagnosticWarn]
          [(.. " " title)]
+         [mile-text :Directory]
          [progress (if (= done total) :DiagnosticOk :DiagnosticHint)]
          [link]])))
 
@@ -315,17 +381,21 @@
     (set page (math.min (math.max page 1) page-count))
     (set visible-rows (vim.list_slice rows (+ 1 (* (- page 1) size)) (* page size)))))
 
-(fn header-row [count]
+(fn header-row [count hidden]
   (let [waiting (length (vim.tbl_filter #(and (not $.exited) (= :waiting $.activity))
                                         (vim.tbl_values core.jobs)))]
     [[(: "  %d of %d agents running  ·  " :format (core.live) (. (core.settings) :max_agents)) :Comment]
-     [(if (< 0 waiting) (: "%d waiting for you" :format waiting) "") :DiagnosticWarn]
-     [(: "%s%d %s%s" :format (if (< 0 waiting) "  ·  " "") count (if (= 1 count) :task :tasks)
+     [(if (< 0 waiting) (: "%d waiting for you (w)" :format waiting) "") :DiagnosticWarn]
+     [(: "%s%d %s%s%s%s" :format (if (< 0 waiting) "  ·  " "") count (if (= 1 count) :task :tasks)
+         (if (< 0 hidden) (: "  ·  %d finished hidden (H)" :format hidden) "")
+         (if panel-filter (.. "  ·  filter: " panel-filter) "")
          (if (< 1 page-count) (: "  ·  page %d/%d  [ ]" :format page page-count) ""))
       :Comment]]))
 
 (fn empty-line []
-  (if (< 0 (vim.tbl_count core.workspaces))
+  (if panel-filter
+      (.. "  No tasks match \"" panel-filter "\". Press / to change or Esc to clear.")
+      (< 0 (vim.tbl_count core.workspaces))
       "  No tasks in this repository (other repositories have workspaces)."
       (.. "  No tasks yet. Press n to write one"
           (if (. (core.settings) :remote_enabled) ", or I to import an issue." "."))))
@@ -336,7 +406,10 @@
                     (let [entry (. dashboard-rows (cursor-row win))]
                       (and entry (entry-id entry))))
         current-id (or reveal-id cursor-id)
-        all (entries)
+        unfiltered (entries)
+        hidden (if hide-finished (length (vim.tbl_filter finished? unfiltered)) 0)
+        visible-pool (if hide-finished (vim.tbl_filter #(not (finished? $)) unfiltered) unfiltered)
+        all (if panel-filter (vim.tbl_filter #(matches-filter? $ panel-filter) visible-pool) visible-pool)
         ;; Unfinished tasks first, each group in list order.
         sorted (vim.list_extend (vim.tbl_filter #(not (finished? $)) all)
                                 (vim.tbl_filter finished? all))
@@ -345,7 +418,7 @@
     (var under-cursor nil)
     (turn-page sorted current-id)
     (set dashboard-rows {})
-    (let [rows [(header-row (length all)) [[""]]
+    (let [rows [(header-row (length all) hidden) [[""]]
                 [[(.. (table.concat [(columns "" :STATUS :FILES)]) :TASK) :Comment]]]]
       (each [index entry (ipairs visible-rows)]
         (table.insert rows (entry-row index entry width))
@@ -387,30 +460,31 @@
   (and dashboard (vim.api.nvim_buf_is_valid dashboard)
        (< 0 (length (vim.fn.win_findbuf dashboard)))))
 
-;; Start a written task: its worktree branches from HEAD, and the agent starts when a slot is free.
-(fn M.launch [repo issue]
-  (core.task (fn []
-               (let [sha (core.base repo :HEAD)]
-                 (when (and (not sha) (core.unborn repo))
-                   (error (.. "This repository has no commits yet. Each task runs in a Git worktree branched from a commit, "
-                              "so commit your project first (for example: git add -A && git commit -m 'Initial commit'), "
-                              "then start the task again.")
-                          0))
-                 (assert sha "HEAD does not resolve to a commit")
-                 (let [workspace (core.prepare repo issue :HEAD true sha)]
-                   (core.open workspace)
-                   ;; Another launch may take the last slot while this one waits on Git: then it
-                   ;; stays prepared.
-                   (let [(started problem) (if (< (core.live) (. (core.settings) :max_agents))
-                                               (pcall core.start workspace)
-                                               false)]
-                     (when (not started)
-                       (when (and problem
-                                  (not (: (tostring problem) :find "Agent limit reached" 1 true)))
-                         (error problem 0))
-                       (core.info (.. "Prepared " (tasks.label workspace) "; start it with p in "
-                                      (core.key :panel) " when a slot is free"))))
-                   (core.changed))))))
+;; Start a written task: its worktree branches from ref (default HEAD), and the agent starts when a slot is free.
+(fn M.launch [repo issue ?ref]
+  (let [ref (or ?ref :HEAD)]
+    (core.task (fn []
+                 (let [sha (core.base repo ref)]
+                   (when (and (not sha) (= :HEAD ref) (core.unborn repo))
+                     (error (.. "This repository has no commits yet. Each task runs in a Git worktree branched from a commit, "
+                                "so commit your project first (for example: git add -A && git commit -m 'Initial commit'), "
+                                "then start the task again.")
+                            0))
+                   (assert sha (.. ref " does not resolve to a commit"))
+                   (let [workspace (core.prepare repo issue ref true sha)]
+                     (core.open workspace)
+                     ;; Another launch may take the last slot while this one waits on Git: then it
+                     ;; stays prepared.
+                     (let [(started problem) (if (< (core.live) (. (core.settings) :max_agents))
+                                                 (pcall core.start workspace)
+                                                 false)]
+                       (when (not started)
+                         (when (and problem
+                                    (not (: (tostring problem) :find "Agent limit reached" 1 true)))
+                           (error problem 0))
+                         (core.info (.. "Prepared " (tasks.label workspace) "; start it with p in "
+                                        (core.key :panel) " when a slot is free"))))
+                     (core.changed)))))))
 
 ;; A written task becomes selectable in the workspace panel immediately: the
 ;; panel's pending rows are reloaded and redrawn, focused on the new task.
@@ -424,7 +498,7 @@
   (core.task (fn []
                (let [repo (core.repository (core.root) :local)]
                  (if ?title
-                     (let [target (tasks.create repo ?title)]
+                     (let [target (tasks.create repo ?title (tasks.template repo))]
                        (editor.open target)
                        (M.task_created target))
                      (editor.compose repo
@@ -496,6 +570,144 @@
   (reload)
   (draw))
 
+(fn prune-finished []
+  (let [done (vim.tbl_filter finished? (ordered))]
+    (if (= 0 (length done))
+        (core.info "No finished tasks to prune")
+        (core.task (fn []
+                     (let [noun (if (= 1 (length done)) :task :tasks)
+                           list (table.concat (vim.tbl_map #(.. (tasks.label $) " " (core.clean $.title)) done) "\n")
+                           prompt (: "Prune %d finished %s?\n\n%s\n\nThis removes their task files, worktrees, branches and sessions."
+                                     :format (length done) noun list)]
+                       (when (core.confirm "Prune finished tasks" prompt)
+                         (each [_ workspace (ipairs done)] (core.delete workspace))
+                         (core.info (: "Pruned %d finished %s" :format (length done) noun)))))))))
+
+(fn jump-waiting []
+  (case (: (vim.iter (ordered)) :find #(= :waiting (core.status $)))
+    workspace (do
+                (vim.cmd.close)
+                (focus workspace))
+    _ (core.info "No agent is waiting for you")))
+
+(fn filter-panel []
+  (when (not panel-filter)
+    (let [entry (selected-entry)]
+      (set before-filter-id (and entry (entry-id entry)))))
+  (core.task (fn []
+               (let [query (core.input "Filter tasks: " (or panel-filter ""))]
+                 (when query
+                   (set panel-filter (when (not= "" (vim.trim query)) (vim.trim query)))
+                   (when (not panel-filter)
+                     (set reveal-id before-filter-id)
+                     (set before-filter-id nil))
+                   (draw))))))
+
+(fn toggle-finished []
+  (set hide-finished (not hide-finished))
+  (draw))
+
+(fn open-url [entry]
+  (let [meta (task-meta entry)
+        url (or (?. entry :pr :url) (?. meta :issue :url))]
+    (if (and (= :string (type url)) (not= "" url))
+        (vim.ui.open url)
+        (core.info "This task has no linked PR or issue URL"))))
+
+(fn marked-entries []
+  (vim.tbl_filter #(. marked (entry-id $)) (entries)))
+
+(fn delete-entries [list]
+  (if (= 1 (length list)) (delete-entry (. list 1))
+      (core.task (fn []
+                   (let [names (table.concat (vim.tbl_map #(tasks.label (or $.pending $)) list) "\n")
+                         prompt (: "Delete %d marked tasks?\n\n%s" :format (length list) names)]
+                     (when (core.confirm "Delete marked tasks" prompt)
+                       (set marked {})
+                       (each [_ entry (ipairs list)]
+                         (if entry.pending (core.delete_pending entry.pending) (core.delete entry)))
+                       (core.info (: "Deleted %d tasks" :format (length list)))))))))
+
+(fn toggle-mark []
+  (let [entry (selected-entry)]
+    (when entry
+      (let [id (entry-id entry)]
+        (tset marked id (if (. marked id) nil true))
+        (draw)
+        (let [row (cursor-row 0)
+              last (vim.api.nvim_buf_line_count dashboard)]
+          (when (< row last) (vim.api.nvim_win_set_cursor 0 [(+ row 1) 0])))))))
+
+(fn M.stop_all []
+  (let [live (vim.tbl_filter #(core.live_job $) (vim.tbl_values core.workspaces))]
+    (if (= 0 (length live))
+        (core.info "No running agents to stop")
+        (core.task (fn []
+                     (let [noun (if (= 1 (length live)) :agent :agents)
+                           prompt (: "Stop %d running %s?\n\nWorktrees and sessions are kept."
+                                     :format (length live) noun)]
+                       (when (core.confirm "Stop all agents" prompt)
+                         (each [_ workspace (ipairs live)] (core.stop_task workspace))
+                         (core.info (: "Stopped %d %s" :format (length live) noun)))))))))
+
+(fn batch-start []
+  (let [list (marked-entries)]
+    (if (= 0 (length list))
+        (unless-blocked (selected-entry) (on-row-task core.start start-pending))
+        (do
+          (set marked {})
+          (vim.cmd.close)
+          (each [_ entry (ipairs list)]
+            (if (= :blocked (status-of entry))
+                (core.warn (.. (tasks.label (or entry.pending entry)) " is blocked"))
+                entry.pending (start-pending entry)
+                (core.task #(core.start entry))))))))
+
+(fn batch-stop []
+  (let [list (marked-entries)]
+    (if (= 0 (length list))
+        ((on-row-task (fn [workspace]
+                        (when (and (core.stop_task workspace) (not (panel-open?)))
+                          (M.dashboard workspace.id)))
+                      nil true))
+        (do
+          (set marked {})
+          (core.task (fn []
+                       (each [_ entry (ipairs list)]
+                         (when (not entry.pending) (core.stop_task entry)))))))))
+
+(fn batch-continue []
+  (let [list (marked-entries)]
+    (if (= 0 (length list))
+        ((on-row-task core.continue nil true))
+        (do
+          (set marked {})
+          (core.task (fn []
+                       (each [_ entry (ipairs list)]
+                         (when (and (not entry.pending) (= :idle (core.status entry)))
+                           (core.continue entry)))))))))
+
+(fn batch-delete []
+  (let [list (marked-entries)]
+    (if (= 0 (length list))
+        ((on-row delete-entry delete-entry))
+        (do
+          (vim.cmd.close)
+          (delete-entries list)))))
+
+(fn escape-panel []
+  (if (next marked)
+      (do
+        (set marked {})
+        (draw))
+      panel-filter
+      (do
+        (set panel-filter nil)
+        (when (not (selected-entry)) (set reveal-id before-filter-id))
+        (set before-filter-id nil)
+        (draw))
+      (vim.cmd.close)))
+
 ;; The panel's keys: key = [handler description].
 (fn panel-maps [win]
   (let [popup (fn [act]
@@ -503,19 +715,18 @@
                   (vim.api.nvim_win_close win false)
                   (act)))
         maps {:<CR> [#(go (selected-entry)) "Go to Task"]
-              :p [#(unless-blocked (selected-entry) (on-row-task core.start start-pending))
-                  "Start / Resume Agent"]
+              :<Tab> [toggle-mark "Mark / Unmark Task"]
+              :p [batch-start "Start / Resume Agent"]
               :R [#(unless-blocked (selected-entry) (on-row-task core.restart)) "Restart in a New Conversation"]
               :m [(on-row-task core.finish) "Finish (Commit + Merge)"]
               ;; Stopping and continuing keep the panel open so the status change shows live.
               ;; The task's tabs close; a panel shown over one of them opens again where the user lands.
-              :x [(on-row-task (fn [workspace]
-                                 (when (and (core.stop_task workspace) (not (panel-open?)))
-                                   (M.dashboard workspace.id)))
-                               nil true)
-                  "Stop Agent and Close Its Tab"]
-              :c [(on-row-task core.continue nil true) :Continue]
+              :x [batch-stop "Stop Agent and Close Its Tab"]
+              :K [M.stop_all "Stop All Running Agents"]
+              :c [batch-continue :Continue]
               :d [(on-row review.review) :Diff]
+              :t [(on-row-task core.check) "Run Check"]
+              :o [(on-row open-url open-url true) "Open PR / Issue URL"]
               :v [(on-row-task (fn [workspace]
                                  (core.open workspace)
                                  (editor.open workspace))
@@ -526,13 +737,17 @@
                                  (editor.open_fields workspace))
                                #(editor.open_fields (draft-target $)))
                   :Fields]
-              :X [(on-row delete-entry delete-entry) "Delete Task"]
+              :X [batch-delete "Delete Task"]
+              :C [prune-finished "Prune Finished Tasks"]
+              :H [toggle-finished "Hide / Show Finished Tasks"]
+              :w [jump-waiting "Jump to Waiting Agent"]
+              :/ [filter-panel "Filter Tasks"]
               :n [(popup #(new-task nil true)) "New Task"]
               :P [(popup plan.open) "Plan Tasks"]
               :r [refresh-panel :Refresh]
               "?" [#(picker.show " Taskbay Keys " (help-lines)) :Help]
               :q [vim.cmd.close :Close]
-              :<Esc> [vim.cmd.close :Close]
+              :<Esc> [escape-panel :Close]
               "[" [#(show-page (if (< 1 page) (- page 1) page-count))]
               "]" [#(show-page (if (< page page-count) (+ page 1) 1))]}]
     (for [index 1 9]
@@ -581,6 +796,9 @@
 (fn open-panel [?reveal]
   ;; A new panel may be for another repository: draw no stale rows before they are reloaded.
   (set pending {:items []})
+  (set panel-filter nil)
+  (set before-filter-id nil)
+  (set marked {})
   (scope-here)
   (set dashboard (vim.api.nvim_create_buf false true))
   (tset (. vim.bo dashboard) :bufhidden :wipe)
@@ -643,6 +861,7 @@
      {:lhs keys.agent
       :rhs #(terminal.toggle true)
       :desc "Agent: Start / Focus / Hide"}
+     {:lhs keys.diff :rhs #(review.review (core.current)) :desc :Diff}
      {:lhs keys.remote :rhs M.toggle_remote :desc "Toggle the Issue Tracker"}]))
 
 (fn export-command []
@@ -656,7 +875,17 @@
     {:Taskbay [M.dashboard {:desc "The task panel"}]
      :TaskbayNew [#(new-task (arg $)) {:nargs "*" :desc "Create a local Markdown task"}]
      :TaskbayPlan [#(plan.open (arg $))
-                   {:nargs "*" :desc "Order, estimate and link the open tasks (of a milestone)"}]
+                   {:nargs "*"
+                    :complete #(plan.milestones $1)
+                    :desc "Order, estimate and link the open tasks (of a milestone)"}]
+     :TaskbayDiff [#(review.review (core.current))
+                   {:desc "Inspect changed files of the current task or repository"}]
+     :TaskbayCheck [#(case (core.current)
+                       workspace (core.task #(core.check workspace))
+                       _ (core.warn (.. "Switch to a task tab first (Enter in " (core.key :panel) ")")))
+                    {:desc "Run finish_check in the current task's worktree"}]
+     :TaskbayDiagnostics [#(terminal.send_diagnostics)
+                          {:desc "Send buffer diagnostics or quickfix errors to the agent"}]
      :TaskbayRemote [M.toggle_remote {:desc "Enable / disable the issue tracker integration"}]
      :TaskbayImport [#(remote.import_task (arg $) $.bang)
                      {:nargs "?"
@@ -665,6 +894,7 @@
      :TaskbaySync [#(remote.sync_issues nil {:enable $.bang :state (arg $)})
                    {:nargs "?"
                     :bang true
+                    :complete (fn [lead] (vim.tbl_filter #(vim.startswith $ lead) [:all :open :closed]))
                     :desc "Sync remote issues into local tasks (! enables integration)"}]
      :TaskbayExport [#(export-command)
                      {:desc "Copy a local task to a new remote issue after confirmation"}]
@@ -672,6 +902,8 @@
                      {:desc "Reload the remote issue after confirming draft replacement"}]
      :TaskbayStop [#(terminal.stop)
                    {:desc "Stop the current task's agent (work and session are kept)"}]
+     :TaskbayStopAll [M.stop_all
+                      {:desc "Stop all running agents without quitting Neovim"}]
      :TaskbayQuit [core.quit {:desc "Confirm stopping managed agents and quit safely"}]}))
 
 ;; Outside a single Git repository Taskbay waits in standby: its entry points explain what it
@@ -731,7 +963,12 @@
     :rhs #(terminal.send true)
     :desc "Send Selection to the Agent"
     :active? terminal.available
-    :mode :x}])
+    :mode :x}
+   {:lhs keys.diagnostics
+    :rhs terminal.send_diagnostics
+    :desc "Send Diagnostics to the Agent"
+    :active? terminal.available
+    :mode :n}])
 
 (fn update-map [{: lhs : rhs : desc : active? : mode}]
   (let [id (.. mode ":" lhs)

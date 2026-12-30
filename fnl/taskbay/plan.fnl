@@ -74,6 +74,20 @@
 ;; Those not finished yet.
 (fn M.blockers [item items] (vim.tbl_filter #(not (done? $)) (M.prerequisites item items)))
 
+;; Open local tasks that waited on workspace and now have no unfinished blockers.
+(fn M.unblocked [workspace]
+  (if (not= :local workspace.source) []
+      (let [items (pick-values 1 (tasks.list {:source :local
+                                              :root workspace.task_root
+                                              :repo workspace.repo}
+                                             nil math.huge))]
+        (vim.tbl_filter (fn [item]
+                          (and (not (done? item))
+                               (= 0 (length (core.workspaces_of item)))
+                               (: (vim.iter (M.prerequisites item items)) :any #(= workspace.number $.number))
+                               (= 0 (length (M.blockers item items)))))
+                        items))))
+
 ;; What an agent is told about the tasks that its task builds on, or nil.
 (fn M.context [workspace]
   (when (= :local workspace.source)
@@ -109,6 +123,8 @@
   (case (. (plan-of item) :rank)
     (where rank (= :number (type rank))) rank
     _ math.huge))
+
+(set M.rank rank-of)
 
 ;; A milestone is one word in a line.
 (fn milestone-word [name] (pick-values 1 (name:gsub "%s+" "_")))
@@ -195,8 +211,10 @@
 ;; A new wei buffer for the tasks; its undo history starts empty.
 (fn reset [plan lines]
   (set plan.api (wei.api.create lines {:max-lines max-lines}))
+  (plan.api.toggle-meta) ; hide base-36 _id tokens by default; C shows them
   (set plan.mode nil)
   (set plan.prompt nil)
+  (set plan.undo_selection {})
   (set plan.stored lines)
   (accept-lines plan (read-lines plan)))
 
@@ -230,7 +248,7 @@
       (each [_ {: text} (ipairs row.meta)] (table.insert cells [(.. text " ") :Comment])))
     cells))
 
-;; What Taskbay knows about a line's task: its agent's status, what blocks it, or that it is ready.
+;; What Taskbay knows about a line's task: its number, agent's status, what blocks it, or ready.
 (fn state-of [plan item]
   (let [blockers (M.blockers item plan.items)
         [workspace] (core.workspaces_of item)
@@ -240,10 +258,9 @@
                           (< 0 (length blockers)) (values (.. "blocked by " (M.numbers blockers))
                                                           :DiagnosticWarn)
                           (values (or status :ready) :DiagnosticOk))]
-    ;; From 10 on, the base-36 id is not the task's number.
-    [[(if (< 9 item.number) (.. "  task #" item.number " " state) (.. "  " state)) group]]))
+    [[(.. "  #" item.number " " state) group]]))
 
-(local hint "Plan  ·  O order  V value  E edit  D done  G prerequisites  U undo  ? keys  Q close")
+(local hint "Plan  ·  O order  V value  B block  M milestone  L launch  Enter open  ? keys")
 
 (fn draw [plan]
   (when (< 0 (length (vim.fn.win_findbuf plan.buf)))
@@ -384,13 +401,19 @@
 
 (local changed-elsewhere "The tasks were changed elsewhere; here they are now, without your last change")
 
+(fn restore-selection [plan]
+  (case (. plan.undo_selection (table.concat (plan.api.lines) "\n"))
+    saved (do
+            (plan.api.select-none)
+            (each [_ i (ipairs saved)] (plan.api.toggle i)))))
+
 ;; Writes what the lines say. Returns why it did not, "" when the user said no.
 (fn write-lines [plan key]
   (let [lines (read-lines plan)
         ;; U goes back to lines that stood, even if tasks already blocked each other in them.
         refused (or (when (not= :U key) (problem-with plan lines)) (when (not (confirm-closing plan lines)) ""))]
     (if refused (do
-                  (if (= :U key) (plan.api.redo) (plan.api.undo))
+                  (if (= :U key) (plan.api.redo) (do (plan.api.undo) (restore-selection plan)))
                   (set plan.revision (plan.api.revision))
                   refused)
         (reload plan) changed-elsewhere
@@ -427,6 +450,164 @@
 (local unused {:T "A line's id is its task's number"
                :W "Taskbay keeps no importance, urgency or complexity"})
 
+(local mode-prompts
+       {:value "value: A-C priority, 0-9 estimate, Space clears, Esc cancels"
+        :sort "sort: p priority, e estimate, f file order, S next, Esc cancels"})
+
+;; Update the tokens of the targeted lines as one wei undo step, keeping line order.
+(fn update-targets [plan f]
+  (let [targets (plan.api.target-indexes)
+        all (plan.api.lines)
+        contiguous (= (- (. targets (length targets)) (. targets 1)) (- (length targets) 1))]
+    (if contiguous
+        (plan.api.replace-selected
+          (icollect [_ i (ipairs targets)]
+            (wei.text.stringify-line (f (wei.text.read-line (. all i))))))
+        (let [selected (plan.api.selected-indexes)
+              targeted (collect [_ i (ipairs targets)] (values i true))
+              updated (icollect [i line (ipairs all)]
+                        (if (. targeted i)
+                            (wei.text.stringify-line (f (wei.text.read-line line)))
+                            line))]
+          (tset plan.undo_selection (table.concat all "\n") selected)
+          (each [i (ipairs all)] (when (not (. targeted i)) (plan.api.toggle i)))
+          (plan.api.replace-selected updated)))))
+
+(fn known-milestones [items]
+  (let [seen {}]
+    (each [_ item (ipairs items)]
+      (let [name (. (editor.editable item.meta) :milestone)]
+        (when (and name (not= "" name)) (tset seen name true))))
+    (doto (vim.tbl_keys seen) (table.sort))))
+
+;; Sorted open milestones matching lead, for :TaskbayPlan command completion.
+(fn M.milestones [?lead]
+  (let [(ok names) (pcall (fn []
+                            (let [root (core.root)
+                                  home (or (core.main_checkout (core.common root)) (core.home root))
+                                  items (pick-values 1 (tasks.list {:source :local
+                                                                    :root home
+                                                                    :repo (vim.fs.basename home)}
+                                                                   nil math.huge))]
+                              (known-milestones (vim.tbl_filter #(not (done? $)) items)))))
+        lead (or ?lead "")]
+    (if ok (vim.tbl_filter #(vim.startswith $ lead) names) [])))
+
+(fn block-mode [plan key]
+  (if (= :ESC key)
+      (do
+        (set plan.mode nil)
+        (set plan.prompt nil)
+        (draw plan)
+        (core.info :cancelled))
+      (not (key:match "^[0-9a-z]$"))
+      (do
+        (set plan.prompt "blocked by: press a line key or Esc")
+        (draw plan))
+      (let [index (wei.key.to-index key)
+            lines (read-lines plan)
+            target (. lines index)
+            targets (plan.api.target-indexes)]
+        (if (not target)
+            (do
+              (set plan.prompt (.. "blocked by: no line " key))
+              (draw plan))
+            (vim.tbl_contains targets index)
+            (do
+              (set plan.prompt "blocked by: a task cannot block itself")
+              (draw plan))
+            (let [number target.number
+                  already (: (vim.iter targets) :all #(vim.tbl_contains (. lines $ :needs) number))]
+              (set plan.mode nil)
+              (set plan.prompt nil)
+              (update-targets plan
+                              (fn [tokens]
+                                (let [rest (vim.tbl_filter #(not (and (= :table (type $))
+                                                                      (= :ref (. $ 1))
+                                                                      (= number (. $ 2))))
+                                                           tokens)]
+                                  (when (not already) (table.insert rest [:ref number]))
+                                  rest)))
+              (save plan :B (.. (if already "unblocked from #" "blocked by #") number)))))))
+
+(fn choose-milestone [plan]
+  (core.task (fn []
+               (let [api plan.api
+                     targets (plan.api.target-indexes)
+                     lines (read-lines plan)
+                     has-milestone (: (vim.iter targets) :any #(not= nil (. lines $ :milestone)))
+                     choices (known-milestones plan.items)]
+                 (table.insert choices "New milestone...")
+                 (when has-milestone (table.insert choices "Clear milestone"))
+                 (let [picked (core.choose choices "Milestone")
+                       chosen (if (= "New milestone..." picked) (core.input "milestone: ") picked)]
+                   (if (not= api plan.api) (core.warn changed-elsewhere)
+                       (and chosen (not= "" (vim.trim chosen)))
+                       (let [clear (= "Clear milestone" chosen)
+                             name (when (not clear) (vim.trim chosen))]
+                         (update-targets plan
+                                         (fn [tokens]
+                                           (let [rest (vim.tbl_filter #(not (and (= :table (type $))
+                                                                                 (= :project (. $ 1))))
+                                                                      tokens)]
+                                             (when name (table.insert rest [:project (milestone-word name)]))
+                                             rest)))
+                         (save plan :M (if clear "cleared milestone" (.. "milestone " name))))))))))
+
+(fn open-cursor [plan]
+  (let [index (plan.api.cursor-index)
+        number (?. (read-lines plan) index :number)
+        item (and number (item-of plan number))]
+    (when item (editor.open (tasks.local_target plan.repo item.number item.task_file)))))
+
+(fn launch-targets [plan]
+  (let [ui (require :taskbay.ui)
+        lines (read-lines plan)
+        targets (plan.api.target-indexes)
+        items (icollect [_ index (ipairs targets)]
+                (let [number (?. lines index :number)]
+                  (and number (item-of plan number))))]
+    (if (and (= 1 (length items)) (< 0 (length (core.workspaces_of (. items 1)))))
+        (let [[workspace] (core.workspaces_of (. items 1))]
+          (if (core.live_job workspace) (core.show workspace) (core.open workspace)))
+        (let [blocked []
+              ready []]
+          (each [_ item (ipairs items)]
+            (when (and (not (done? item)) (= 0 (length (core.workspaces_of item))))
+              (if (< 0 (length (M.blockers item plan.items)))
+                  (table.insert blocked item)
+                  (table.insert ready item))))
+          (when (< 0 (length blocked))
+            (core.warn (.. "Blocked: " (M.numbers blocked))))
+          (if (< 0 (length ready))
+              (each [_ item (ipairs ready)] (ui.launch plan.repo item))
+              (= 0 (length blocked))
+              (core.info "No unstarted ready task selected"))))))
+
+;; Adapt wei's ? overview to what Taskbay supports and adds.
+(fn help-overlay [overlay]
+  (let [lines []]
+    (each [_ line (ipairs overlay)]
+      (when (not (or (line:match "^  [TW] ") (line:match "^  W  ")))
+        (let [text (-> line
+                       (: :gsub "A%-F" "A-C")
+                       (: :gsub ", i, u, c," ",")
+                       (: :gsub ", i importance, u urgency, c complexity," "")
+                       (: :gsub "in %$VISUAL or %$EDITOR" "in a buffer (:write applies)")
+                       (: :gsub "print selected %(or all%) lines and quit" "yank selected (or all) lines and close")
+                       (: :gsub "after S, O, V and W:" "after B, O, S and V:"))]
+          (table.insert lines text))
+        (when (line:match "^  O       ")
+          (table.insert lines "  B       toggle a prerequisite (blocked by): then a line key")
+          (table.insert lines "  M       set or clear milestone")
+          (table.insert lines "  L       launch the ready selected task(s) (or open started)"))
+        (when (line:match "^  Space   ")
+          (table.insert lines "  Enter   open the cursor task")
+          (table.insert lines "  Esc     cancel mode, or clear selection"))
+        (when (line:match "^Second key after ")
+          (table.insert lines "  B  a line key: toggle that task as a prerequisite (blocked by)"))))
+    lines))
+
 ;; Deletes a plan's buffer; its windows stay, with what they showed before.
 (fn close [buf]
   (each [_ win (ipairs (vim.fn.win_findbuf buf))]
@@ -462,12 +643,17 @@
                                 (set plan.busy false)
                                 (apply (if written (done (typed written)) {:message :cancelled}))))))))
 
+(local missing-hints {"no line q" "no line q (Q closes)"
+                      "no line j" "no line j (Up/Down moves)"
+                      "no line k" "no line k (Up/Down moves)"})
+
 ;; Carry out what a wei command returned.
 (fn perform [plan key ?effect]
   (let [{: message : mode : prompt : edit : spill : overlay : quit : output} (or ?effect {})
+        message (or (. missing-hints message) message)
         again #(perform plan key $)]
     (set plan.mode mode)
-    (set plan.prompt (and mode message))
+    (set plan.prompt (and mode (or (. mode-prompts mode) message)))
     (when spill (core.warn (.. "The plan is full (" max-lines " tasks); " (core.key :new) " writes more")))
     (when output (plan.output output))
     (if quit (close plan.buf)
@@ -478,17 +664,32 @@
                                   (again (prompt.submit (if (and answer (= :A key)) (typed answer) answer)))
                                   (core.warn changed-elsewhere)))))
         edit (edit-lines plan edit again)
-        overlay (picker.show " Plan Keys " (vim.tbl_filter #(not ($:match "^  [TW] ")) overlay))
-        (save plan key (when (not mode) message)))))
+        overlay (picker.show " Plan Keys " (help-overlay overlay))
+        (do
+          (when (= :U key) (restore-selection plan))
+          (save plan key (when (not mode) message))))))
 
 (fn press [plan key]
   (when (not plan.busy)
     (plan.api.cursor-to (. (vim.api.nvim_win_get_cursor 0) 1))
-    (if (and (. unused key) (not plan.mode)) (core.info (. unused key))
+    (if (= :block plan.mode) (block-mode plan key)
+        (and (not plan.mode) (= :B key))
+        (do
+          (set plan.mode :block)
+          (set plan.prompt "blocked by: press target line, Esc cancels")
+          (draw plan))
+        (and (not plan.mode) (= :M key)) (choose-milestone plan)
+        (and (not plan.mode) (= :L key)) (launch-targets plan)
+        (and (not plan.mode) (= :CR key)) (open-cursor plan)
+        (and (not plan.mode) (= :ESC key) (< 0 (length (plan.api.selected-indexes))))
+        (do
+          (plan.api.select-none)
+          (draw plan))
+        (and (. unused key) (not plan.mode)) (core.info (. unused key))
         (perform plan key (wei.commands.dispatch plan.api key plan.mode)))))
 
 (local named-keys {:<Up> :UP :<Down> :DOWN :<Home> :HOME :<End> :END :<S-Up> :S-UP :<S-Down> :S-DOWN
-                   :<Space> " " :<Esc> :ESC :<C-c> "\3" :? :?})
+                   :<Space> " " :<Esc> :ESC :<CR> :CR :<C-c> "\3" :? :?})
 
 (fn map-keys [plan]
   (fn map [lhs key]

@@ -20,7 +20,7 @@ ISSUE_FIELDS = {
     "stateReason", "subIssues", "subIssuesSummary", "title", "updatedAt", "url",
 }
 REPO_FIELDS = {"nameWithOwner", "url", "defaultBranchRef", "name", "owner", "id"}
-PR_FIELDS = {"number", "url", "state", "headRefName", "baseRefName", "title", "body", "isCrossRepository"}
+PR_FIELDS = {"number", "url", "state", "headRefName", "baseRefName", "title", "body", "isCrossRepository", "isDraft", "statusCheckRollup"}
 FLAGS = {  # value-taking flags per command; True marks a boolean flag
     ("repo", "view"): {"--json": False},
     ("issue", "list"): {"--repo": False, "--limit": False, "--json": False, "--search": False, "--state": False, "--assignee": False},
@@ -34,7 +34,7 @@ FLAGS = {  # value-taking flags per command; True marks a boolean flag
     ("issue", "close"): {"--repo": False, "--comment": False, "--reason": False},
     ("issue", "reopen"): {"--repo": False, "--comment": False},
     ("pr", "list"): {"--repo": False, "--head": False, "--state": False, "--limit": False, "--json": False},
-    ("pr", "create"): {"--repo": False, "--head": False, "--base": False, "--title": False, "--body": False, "--body-file": False},
+    ("pr", "create"): {"--repo": False, "--head": False, "--base": False, "--title": False, "--body": False, "--body-file": False, "--draft": True},
     ("pr", "view"): {"--repo": False, "--json": False},
 }
 
@@ -131,6 +131,7 @@ def main():
         prs[str(number)] = {
             "number": number, "title": one(flags, "--title"), "body": body or "", "state": "OPEN",
             "headRefName": one(flags, "--head"), "baseRefName": one(flags, "--base"),
+            "isDraft": bool(flags.get("--draft")),
             "isCrossRepository": False, "url": "https://github.com/%s/pull/%d" % (REPO, number),
         }
         write_state(state)

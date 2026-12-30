@@ -105,7 +105,7 @@
 
 (fn show-picker [repo remote items ?query limit opts]
   (picker.open {:title (.. " " (picker-title repo remote items ?query limit opts) " ")
-                :footer " Enter import  Tab mark "
+                :footer " Enter import  Tab mark  / search "
                 :hints (picker-hints (<= limit (length items)) opts)
                 : items
                 :multi true

@@ -21,7 +21,10 @@ CI runs both on Neovim 0.12, stable and nightly.
 | File (`fnl/taskbay/`) | Holds |
 | --- | --- |
 | `init` | `setup()` and the public functions |
-| `core` | settings, Git, worktrees, saved state, agent runs, finishing |
+| `core` | settings, Git/shell runners, locks, saved state, tabs and window guards |
+| `agent` | agent runs, status snapshots, prompts, start/stop/restart/continue/quit |
+| `worktree` | Git worktrees, branches, diffs, renames, refreshes and deletion |
+| `finish` | conflict resolution, `finish_check`, local merges, PRs and `sync_prs` |
 | `store` | tasks: `.tasks/NNN-title.md` with an optional `NNN.json` beside it |
 | `ui` | panel, tabline, keys and commands |
 | `editor` | the task text and fields buffers |

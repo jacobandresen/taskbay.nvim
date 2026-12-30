@@ -165,8 +165,11 @@
         {: width} (M.geometry (math.min widest 100) 1)
         height (accumulate [height 1 _ line (ipairs lines)]
                  (+ height (math.max 1 (math.ceil (/ (vim.fn.strdisplaywidth line) width)))))
+        footer (if (<= (length choices) 9)
+                   (: " 1-%d / Enter choose  q cancel " :format (length choices))
+                   " Enter choose  q cancel ")
         win (M.float buf #(M.geometry width height)
-                     {:title (.. " " title " ") :footer " Enter choose  q cancel "})
+                     {:title (.. " " title " ") : footer})
         row #(. (vim.api.nvim_win_get_cursor win) 1)
         map #(vim.keymap.set :n $1 $2 {:buffer buf :nowait true})]
     (var answer nil)
@@ -183,6 +186,11 @@
     (map :<CR> (fn []
                  (set answer (. choices (- (row) above)))
                  (close win)))
+    (for [i 1 (math.min 9 (length choices))]
+      (map (tostring i) (fn []
+                          (set answer (. choices i))
+                          (close win))))
+    (map :n #(close win))
     (map :q #(close win))
     (map :<Esc> #(close win))))
 
