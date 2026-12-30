@@ -967,9 +967,11 @@
         -1 (M.split_agent job.buf (.. " " (M.ref workspace true)))
         win (vim.api.nvim_set_current_win win))
       ;; Registered here too: called from an autocommand (TabEnter), the window change fires none.
-      (let [shown (vim.api.nvim_get_current_win)]
+      (let [shown (vim.api.nvim_get_current_win)
+            live (require :taskbay.live)]
         (tset (. vim.w shown) :taskbay_agent job.buf)
-        ((. (require :taskbay.live) :refresh_winbar) workspace)
+        (live.refresh_winbar workspace)
+        (live.ensure_layout workspace)
         (vim.schedule #(guard shown)))
       (when (not job.exited) (vim.cmd.startinsert))
       nil)))

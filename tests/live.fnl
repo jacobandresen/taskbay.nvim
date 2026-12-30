@@ -360,6 +360,25 @@
     (live.on_edit ws :app.lua 22)
     (assert (not= -1 (vim.fn.bufwinid (core.find_buffer (.. ws.path :/tests/app.lua))))
             "New edit after closing test split must recreate companion split")
+    ;; Auto-layout: toggling Live ON from a blank [No Name] buffer discovers and opens an impl + test pair.
+    (vim.cmd :TaskbayLive) ; turn off
+    (vim.api.nvim_win_close (vim.fn.bufwinid (core.find_buffer (.. ws.path :/tests/app.lua))) true)
+    (vim.api.nvim_set_current_win app-win)
+    (vim.cmd :enew) ; blank [No Name] buffer in the code window
+    (assert (= "" (vim.api.nvim_buf_get_name 0)))
+    (vim.cmd :TaskbayLive) ; turn on -> must auto-discover and open impl + companion test split
+    (let [wins (vim.api.nvim_tabpage_list_wins 0)
+          names (vim.tbl_map #(vim.api.nvim_buf_get_name (vim.api.nvim_win_get_buf $)) wins)]
+      (assert (= 3 (length wins)) (.. "Expected 3 panes from blank tab, got: " (vim.inspect names)))
+      (assert (: (vim.iter names) :any #(or (T.has $ "/tests/") (T.has $ ".test.")))
+              (.. "Expected a companion test file to open automatically, got: " (vim.inspect names))))
+    ;; Auto-layout on core.show when live.enabled=true and code window is blank.
+    (vim.api.nvim_win_close (vim.fn.bufwinid (core.find_buffer (.. ws.path :/tests/app.lua))) true)
+    (vim.api.nvim_set_current_win app-win)
+    (vim.cmd :enew)
+    (core.show ws)
+    (assert (= 3 (length (vim.api.nvim_tabpage_list_wins 0)))
+            "core.show with Live enabled must auto-open impl + companion test split on a blank tab")
     (T.await #(core.delete ws))))
 
 (T.done "taskbay live: follow, flash, LSP/Treesitter/compile guard, and pause/resume")
