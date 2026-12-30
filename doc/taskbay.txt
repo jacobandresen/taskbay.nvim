@@ -98,6 +98,8 @@ Global keys (see "keys" in |taskbay-options|; hints follow your mappings):
                   (worktree and session are kept; p in the panel resumes it)
   Space a s       send the file or selection to the agent (while one runs)
   Space a D       send buffer diagnostics or quickfix errors to the agent
+  Space a l       toggle live sync for the current task tab (|:TaskbayLive|)
+  F7              pause or resume the task's agent for manual edits
   Space a q       stop all agents and quit, after confirmation
   Space a G       turn the issue tracker integration on or off
 
@@ -192,6 +194,22 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     Send the current buffer's diagnostics (or quickfix errors) to the live
     agent.
 
+:TaskbayLive                                                    *:TaskbayLive*
+    Toggle live sync on the current task tab: shows the edited implementation
+    file and its companion test file in a split view alongside the visible pi
+    agent terminal, flashes changed lines, paces edits steadily
+    (`live.delay_ms`, default 2000 ms), checks Neovim LSP ERROR diagnostics
+    (with Treesitter syntax fallback), and stops and feeds errors back to the
+    agent immediately (pausing on repeated identical errors). The pi driver
+    registers a sequential `atomic_edit` tool so multi-file feature edits save
+    together and LSP checks all touched files at once. The agent winbar also
+    provides clickable Live and Pause/Resume buttons.
+
+:TaskbayPause                                                  *:TaskbayPause*
+    Pause or resume the current task's agent for manual edits (also |F7| in
+    Normal and Terminal mode). Pausing focuses the code window; resuming
+    notifies the agent if you made manual edits while paused.
+
 :TaskbayImport[!] [number|url]                                *:TaskbayImport*
     Import an issue (by number or URL) as a local task without duplicating an
     already-imported issue; without an argument, pick one. With !, enable the
@@ -239,11 +257,13 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     finish_mode = "ask",     -- "local", "pr", or "ask" (PR when enabled)
     finish_check = nil,      -- shell command that must pass before a merge/PR
     worktree_setup = nil,    -- shell command that prepares a new worktree
+    live = { enabled = false, delay_ms = 2000, check_debounce_ms = 400,
+             check_cmd = nil }, -- :TaskbayLive pacing and optional check cmd
     startup_agent = false,   -- true shows the main tab's agent at startup
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
     keys = {},               -- any subset of: panel, new, diff, agent,
-                             -- toggle, task, send, diagnostics, quit, stop,
-                             -- remote, revise, publish
+                             -- toggle, pause, live, task, send, diagnostics,
+                             -- quit, stop, remote, revise, publish
     pi = { cmd = "pi", args = {}, provider = nil, model = nil,
            show_on_startup = false }, -- show the pi terminal when starting
   })

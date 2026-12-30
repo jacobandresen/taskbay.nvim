@@ -25,12 +25,17 @@
         (health.warn "Compiled lua/ is older than fnl/; run make"))))
 
 (fn check-tracker [settings]
-  (if (not settings.remote_enabled)
-      (health.info "The issue tracker integration is off (remote_enabled)")
-      (not= settings.remote :github)
+  (if (not= settings.remote :github)
       (health.info (.. "Issue tracker driver: " (tostring settings.remote)))
       (= 0 (vim.fn.executable :gh))
-      (health.error "gh is not installed" "Install it from https://cli.github.com")
+      (if settings.remote_enabled
+          (health.error "gh is not installed" "Install it from https://cli.github.com")
+          (health.warn "gh is not installed (needed for GitHub issues and PRs)"
+                       "Install it from https://cli.github.com"))
+      (not settings.remote_enabled)
+      (do
+        (health.ok "gh is installed")
+        (health.info "The issue tracker integration is off (remote_enabled)"))
       (let [result (: (vim.system [:gh :auth :status] {:text true :timeout 10000}) :wait)]
         (if (= 0 result.code)
             (health.ok "gh is logged in")

@@ -29,6 +29,7 @@ CI runs both on Neovim 0.12, stable and nightly.
 | `ui` | panel, tabline, keys and commands |
 | `editor` | the task text and fields buffers |
 | `terminal` | the agent window and sending code to it |
+| `live` | `:TaskbayLive`: live edit following, diff flash, LSP/Treesitter/compile guard, F7 pause/resume |
 | `review` | the diff picker |
 | `picker` | floating windows: the list with a preview, and the menu for questions |
 | `plan` | `:TaskbayPlan`: wei lines to and from the tasks, blocked and ready; loads wei's modules |
@@ -47,6 +48,7 @@ Agent- or tracker-specific code belongs in a driver, nowhere else.
 - Call exported functions through their module (`M.x`, `core.x`): tests replace them there.
 - Exported names and table fields are snake_case, locals kebab-case; `?x` may be nil.
 - Saved files (`workspace.json`, `.tasks/`) from older versions must keep loading.
+- Standing rule (TDD): write the test first, run it to see it fail (Red), then implement the feature to make it pass (Green).
 - Every fixed bug gets a `T.issue` (its number, or a name when it has none; a clean editor and its cases) in the file of
   `tests/regressions/` on its subject; most bugs need no new file.
 - Helpers that two tests need go in `tests/lib.fnl`; `tests/harness.fnl` adds the child editor.

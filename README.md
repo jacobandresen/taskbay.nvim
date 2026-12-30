@@ -41,6 +41,7 @@ Without `build = "make"`, or when that failed, Taskbay compiles itself at the ne
 | `Space a d` / `d`  | Inspect diff (`s` comments to agent, `m` finishes) · `c` continue · `R` restart |
 | `m`                | Commit (editable message) and merge into your checkout (or push PR / draft PR; confirmed) |
 | `Space a s` / `Space a D` | Send file/selection or buffer/quickfix diagnostics to the live agent |
+| `Space a l` / `F7` | Toggle live sync (follow edits + LSP/compile guard) / pause or resume for manual edits |
 | `Space a x`        | Stop the current tab's task agent and close its tab; `p` in the panel resumes it |
 | `Space a p` / `F6` | Start, show or hide the tab's agent (`Space a p` focuses it); outside task tabs it runs in the main checkout |
 
@@ -84,6 +85,7 @@ opts = {
   finish_mode = "ask",     -- "local", "pr", or "ask"
   finish_check = nil,      -- e.g. "make test": must pass before a task lands
   worktree_setup = nil,    -- e.g. "npm ci": prepares each new worktree
+  live = { enabled = false, delay_ms = 2000, check_debounce_ms = 400, check_cmd = nil },
   startup_agent = false,   -- true shows the main tab's agent at startup
   state_dir = nil,         -- saved sessions; default: stdpath("state") .. "/taskbay"
   keys = {},               -- e.g. { panel = "<leader>tw" }; hints follow
@@ -110,7 +112,12 @@ make                  # compile the plugin
 make test             # the offline suite, with stand-ins for pi and gh
 make test T=core      # one test file
 make coverage         # requires 100% line coverage
+make test-live-ollama # on-demand :TaskbayLive suite against local Ollama (never runs in CI)
 ```
+
+`make test-live-ollama` requires `pi`, `curl`, and a local `ollama` server, plus the optional
+language toolchains for the examples it exercises (`gcc`/`pkg-config`/`sdl2`, `dotnet`, `node`/`tsc`,
+`cargo`); see `tests/live_ollama/README.md`.
 
 For a compiler that is not on your `PATH`, add `FENNEL="luajit path/to/fennel"`.
 `make build && python3 demo/record.py` re-records the first demo, `python3 demo/record.py plan` the

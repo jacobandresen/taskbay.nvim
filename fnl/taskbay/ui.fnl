@@ -6,6 +6,7 @@
 (local review (require :taskbay.review))
 (local picker (require :taskbay.picker))
 (local plan (require :taskbay.plan))
+(local live (require :taskbay.live))
 (local editor (require :taskbay.editor))
 (local terminal (require :taskbay.terminal))
 (var dashboard nil)
@@ -21,6 +22,7 @@
                :finishing ""
                :deleting ""
                :waiting ""
+               :paused ""
                :unknown ""
                :idle ""
                "no changes" ""
@@ -62,7 +64,8 @@
         label (if workspace (task-label workspace current budget) (main-label tab))
         group (if current :TabLineSel
                   (and workspace (= :error (core.status workspace))) :TaskbayTabError
-                  (and workspace (= :waiting (core.status workspace))) :TaskbayTabWaiting
+                  (and workspace (or (= :waiting (core.status workspace)) (live.paused workspace)))
+                  :TaskbayTabWaiting
                   label :TabLine
                   :TaskbayTabOther)
         mark (if label (.. "%#TaskbayTabMark#▎%#" group "#") "")
@@ -135,6 +138,7 @@
 (local status-groups {:error :DiagnosticError
                       :missing :DiagnosticError
                       :waiting :DiagnosticWarn
+                      :paused :DiagnosticWarn
                       "no changes" :DiagnosticWarn
                       :external :DiagnosticWarn
                       :working :DiagnosticInfo
@@ -185,7 +189,7 @@
 
 ;; A task that has not run yet may be blocked, also when its worktree is prepared.
 (fn status-of [entry]
-  (let [status (if (not entry.pending) (core.status entry)
+  (let [status (if (not entry.pending) (if (live.paused entry) :paused (core.status entry))
                    (< 0 (length (plan.prerequisites entry.pending pending.items))) :ready
                    :new)]
     (if (and (vim.tbl_contains [:new :ready :prepared] status) (< 0 (length (blockers entry)))) :blocked
@@ -245,6 +249,7 @@
       (.. "Blocked by " (plan.numbers (blockers entry)) (if entry.pending "" "  Enter open")
           "  v edit  f fields  X delete")
       entry.pending "Enter start  v edit  f fields  X delete"
+      (live.paused entry) "Enter open  p resume  x stop  d diff  m finish  X delete"
       (or (. static-row-keys (core.status entry))
           (case (core.live_job entry)
             job (.. "Enter agent  " (if (= :idle job.activity) "c continue  " "")
@@ -383,10 +388,16 @@
 
 (fn header-row [count hidden]
   (let [waiting (length (vim.tbl_filter #(and (not $.exited) (= :waiting $.activity))
-                                        (vim.tbl_values core.jobs)))]
+                                        (vim.tbl_values core.jobs)))
+        paused (length (vim.tbl_filter #(live.paused $) (ordered)))
+        attention (if (and (< 0 waiting) (< 0 paused))
+                      (: "%d waiting, %d paused (w)" :format waiting paused)
+                      (< 0 waiting) (: "%d waiting for you (w)" :format waiting)
+                      (< 0 paused) (: "%d paused (w)" :format paused)
+                      "")]
     [[(: "  %d of %d agents running  ·  " :format (core.live) (. (core.settings) :max_agents)) :Comment]
-     [(if (< 0 waiting) (: "%d waiting for you (w)" :format waiting) "") :DiagnosticWarn]
-     [(: "%s%d %s%s%s%s" :format (if (< 0 waiting) "  ·  " "") count (if (= 1 count) :task :tasks)
+     [attention :DiagnosticWarn]
+     [(: "%s%d %s%s%s%s" :format (if (not= "" attention) "  ·  " "") count (if (= 1 count) :task :tasks)
          (if (< 0 hidden) (: "  ·  %d finished hidden (H)" :format hidden) "")
          (if panel-filter (.. "  ·  filter: " panel-filter) "")
          (if (< 1 page-count) (: "  ·  page %d/%d  [ ]" :format page page-count) ""))
@@ -584,11 +595,14 @@
                          (core.info (: "Pruned %d finished %s" :format (length done) noun)))))))))
 
 (fn jump-waiting []
-  (case (: (vim.iter (ordered)) :find #(= :waiting (core.status $)))
-    workspace (do
-                (vim.cmd.close)
-                (focus workspace))
-    _ (core.info "No agent is waiting for you")))
+  (let [rows (ordered)
+        target (or (: (vim.iter rows) :find #(= :waiting (core.status $)))
+                   (: (vim.iter rows) :find #(live.paused $)))]
+    (if target
+        (do
+          (vim.cmd.close)
+          (focus target))
+        (core.info "No agent is waiting for you"))))
 
 (fn filter-panel []
   (when (not panel-filter)
@@ -650,10 +664,17 @@
                          (each [_ workspace (ipairs live)] (core.stop_task workspace))
                          (core.info (: "Stopped %d %s" :format (length live) noun)))))))))
 
+(fn resume-or-start [workspace]
+  (if (live.paused workspace)
+      (do
+        (core.open workspace)
+        (live.pause_toggle workspace))
+      (core.start workspace)))
+
 (fn batch-start []
   (let [list (marked-entries)]
     (if (= 0 (length list))
-        (unless-blocked (selected-entry) (on-row-task core.start start-pending))
+        (unless-blocked (selected-entry) (on-row-task resume-or-start start-pending))
         (do
           (set marked {})
           (vim.cmd.close)
@@ -661,7 +682,7 @@
             (if (= :blocked (status-of entry))
                 (core.warn (.. (tasks.label (or entry.pending entry)) " is blocked"))
                 entry.pending (start-pending entry)
-                (core.task #(core.start entry))))))))
+                (core.task #(resume-or-start entry))))))))
 
 (fn batch-stop []
   (let [list (marked-entries)]
@@ -886,6 +907,10 @@
                     {:desc "Run finish_check in the current task's worktree"}]
      :TaskbayDiagnostics [#(terminal.send_diagnostics)
                           {:desc "Send buffer diagnostics or quickfix errors to the agent"}]
+     :TaskbayLive [#(live.toggle)
+                   {:desc "Toggle live sync (follow edits + LSP/compile guard)"}]
+     :TaskbayPause [#(live.pause_toggle)
+                    {:desc "Pause or resume the current task's agent for manual edits"}]
      :TaskbayRemote [M.toggle_remote {:desc "Enable / disable the issue tracker integration"}]
      :TaskbayImport [#(remote.import_task (arg $) $.bang)
                      {:nargs "?"
@@ -906,29 +931,48 @@
                       {:desc "Stop all running agents without quitting Neovim"}]
      :TaskbayQuit [core.quit {:desc "Confirm stopping managed agents and quit safely"}]}))
 
+(local initializing-repo {})
+
+(fn offer-init-repo [dir on-ready]
+  (core.task
+    (fn []
+      (when (core.confirm "Initialize Git repository"
+                          (.. "No Git repository in " (core.tilde dir)
+                              "\nInitialize a local Git repository with an initial commit?"))
+        (core.serial initializing-repo dir "Repository initialization is already in progress"
+          (fn []
+            (core.git dir :init)
+            (core.git dir :add :-A)
+            (core.git dir :commit :--allow-empty :-m "Initial commit")
+            (core.info (.. "Initialized Git repository in " (core.tilde dir)))
+            (on-ready)))))))
+
 ;; Outside a single Git repository Taskbay waits in standby: its entry points explain what it
 ;; needs, and it starts on the first use from inside one, or as soon as :cd or a buffer enters one.
 (fn M.standby []
   (let [group (vim.api.nvim_create_augroup :taskbay_standby {:clear true})]
-    (fn start [quiet]
-      (case (core.scope)
-        root (do
-               (vim.api.nvim_del_augroup_by_id group)
-               (M.setup)
-               (when quiet
-                 (core.info (core.fit (.. "Taskbay is ready in " (core.tilde root)
-                                          "; " (core.key :panel) " opens the task panel."))))
-               true)
-        (_ problem) (do
-                      (when (not quiet) (core.warn (core.fit problem)))
-                      false)))
+    (fn start [quiet ?offer]
+      (let [(root problem reason dir) (core.scope)]
+        (if root
+            (do
+              (vim.api.nvim_del_augroup_by_id group)
+              (M.setup)
+              (when (= :announce quiet)
+                (core.info (core.fit (.. "Taskbay is ready in " (core.tilde root)
+                                         "; " (core.key :panel) " opens the task panel."))))
+              true)
+            (do
+              (if (and ?offer (= :no_repo reason))
+                  (offer-init-repo dir #(when (start true) (M.dashboard)))
+                  (when (not quiet) (core.warn (core.fit problem))))
+              false))))
     (each [_ {: lhs : rhs : desc} (ipairs (entry-maps))]
-      (vim.keymap.set :n lhs #(when (start) (rhs)) {: desc}))
+      (vim.keymap.set :n lhs #(when (start false (= rhs M.dashboard)) (rhs)) {: desc}))
     ;; Each stand-in replays itself once setup has defined the real command.
     (each [name [run {: nargs : bang}] (pairs (commands))]
       (vim.api.nvim_create_user_command name
                                         (fn [opts]
-                                          (when (start)
+                                          (when (start false (= run M.dashboard))
                                             (assert (and (or nargs (= "" opts.args))
                                                          (or (not= "?" nargs)
                                                              (<= (length opts.fargs) 1)))
@@ -939,7 +983,7 @@
     ;; spares Git calls for buffers outside any repository.
     (core.on [:DirChanged :BufEnter] {: group}
              #(when (vim.fs.root (if (= :DirChanged $.event) (vim.fn.getcwd) 0) :.git)
-                (start true)))
+                (start :announce)))
     nil))
 
 ;; Module-level so a repeated setup() still removes the mappings an earlier one created.
@@ -968,6 +1012,11 @@
     :rhs terminal.send_diagnostics
     :desc "Send Diagnostics to the Agent"
     :active? terminal.available
+    :mode :n}
+   {:lhs keys.live
+    :rhs #(live.toggle)
+    :desc "Toggle Live Sync"
+    :active? #(not= nil (core.current))
     :mode :n}])
 
 (fn update-map [{: lhs : rhs : desc : active? : mode}]
@@ -1014,6 +1063,9 @@
                       (vim.cmd.stopinsert)
                       (terminal.toggle))
                     {:desc "Hide / Show the Agent"})
+    (vim.keymap.set [:n :t] keys.pause
+                    (fn [] (live.pause_toggle))
+                    {:desc "Pause / Resume Agent for Manual Edits"})
     (vim.keymap.set :n keys.quit core.quit {:desc "Stop Agents and Quit"})
     ;; Jobs and buffers change outside this module, so a light poll plus BufEnter
     ;; keeps the mappings in sync.

@@ -62,6 +62,9 @@
           (set job.model (if (= :string (type data.model)) (core.clean data.model)))
           (when (and own data.session) (record-session workspace job data))
           (core.changed)
+          (when (= :table (type data.last_edit))
+            ((. (require :taskbay.live) :on_edit) workspace data.last_edit.path data.last_edit.seq
+                                                  data.last_edit.paths data.last_edit.feature))
           (when needs-input (core.warn (.. (tasks.label workspace) " is waiting for your input")))
           (when settled (core.task #(core.refresh workspace)))
           true)))
@@ -139,6 +142,9 @@
                  "\n- Keep completed work, state what remains, and continue without redoing finished steps.")))
       (add (.. "## Rules\n- Complete `- [ ]` items one by one (if none exist, list concrete actions first, then complete them)."
                (if multi-step "\n- Focus on one `- [ ]` item per turn; run /compact if context grows large." "")
+               (if ((. (require :taskbay.live) :active) workspace)
+                   "\n- Live sync is active: work on ONE small feature at a time so the codebase compiles at every step (use atomic_edit when a change must update multiple files together)."
+                   "")
                "\n- Stay within this task's scope; do not start background processes."
                "\n- Run relevant tests with a timeout and report actual results."
                "\n- Leave changes for human review: do not commit, merge, push, close issues, install dependencies, or remove worktrees."
@@ -392,6 +398,7 @@
           (let [argv (agent.command spec)
                 previous (. core.jobs workspace.id)]
             (when (claim-run workspace run)
+              ((. (require :taskbay.live) :sync_control) workspace)
               (let [job (launch workspace agent spec run argv previous)]
                 (set workspace.started true)
                 (try workspace core.save)

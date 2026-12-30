@@ -315,6 +315,7 @@
       (when job
         (close-watcher job)
         (wipe-buffers [job.buf])) ; the stopped agent's terminal is hidden, not closed with its tabs
+      ((. (require :taskbay.live) :cleanup) workspace)
       (tset core.jobs workspace.id nil)
       (tset core.workspaces workspace.id nil)
       (core.changed)))

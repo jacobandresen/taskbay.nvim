@@ -6,6 +6,8 @@ declare var process: {
   readonly pid: number;
 };
 
+declare function setTimeout(callback: () => void, ms?: number): unknown;
+
 declare module "node:fs" {
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): string | undefined;
@@ -18,6 +20,8 @@ declare module "node:fs" {
 declare module "node:path" {
   export function dirname(path: string): string;
   export function join(...paths: string[]): string;
+  export function relative(from: string, to: string): string;
+  export function resolve(...paths: string[]): string;
 }
 
 declare module "node:assert/strict" {
@@ -126,6 +130,32 @@ declare module "@earendil-works/pi-coding-agent" {
     source: ModelSelectSource;
   }
 
+  export interface ToolCallEvent {
+    type: "tool_call";
+    toolCallId: string;
+    toolName: string;
+    input: Record<string, unknown>;
+  }
+
+  export interface ToolCallEventResult {
+    block?: boolean;
+    reason?: string;
+  }
+
+  export interface ToolResultEvent {
+    type: "tool_result";
+    toolCallId: string;
+    toolName: string;
+    input: Record<string, unknown>;
+    content?: Array<{ type: string; text?: string }>;
+    isError?: boolean;
+  }
+
+  export interface ToolResultEventResult {
+    content?: Array<{ type: string; text?: string }>;
+    isError?: boolean;
+  }
+
   export type ProjectTrustHandler = (
     event: ProjectTrustEvent,
     ctx: ProjectTrustContext,
@@ -143,6 +173,8 @@ declare module "@earendil-works/pi-coding-agent" {
     on(event: "ui_prompt_start", handler: ExtensionHandler<UIPromptStartEvent>): () => void;
     on(event: "ui_prompt_end", handler: ExtensionHandler<UIPromptEndEvent>): () => void;
     on(event: "model_select", handler: ExtensionHandler<ModelSelectEvent>): () => void;
+    on(event: "tool_call", handler: ExtensionHandler<ToolCallEvent, ToolCallEventResult | void>): () => void;
+    on(event: "tool_result", handler: ExtensionHandler<ToolResultEvent, ToolResultEventResult | void>): () => void;
     registerTool(tool: unknown): void;
     registerCommand(name: string, options: unknown): void;
     registerShortcut(shortcut: string, options: unknown): void;

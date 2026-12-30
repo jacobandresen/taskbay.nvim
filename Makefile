@@ -22,7 +22,7 @@ STALE := $(filter-out $(LUA) $(TESTS),$(shell find lua .build/tests -name '*.lua
 # --correlate keeps Lua line numbers equal to the Fennel ones: errors and coverage name source lines.
 COMPILE := $(FENNEL) --globals vim,LazyVim,jit,arg,unpack,setfenv --correlate --compile
 
-.PHONY: plugin build compiler test coverage
+.PHONY: plugin build compiler test coverage test-live-ollama
 .DELETE_ON_ERROR: # an interrupted fetch is not a finished one
 
 plugin: $(LUA)
@@ -67,3 +67,7 @@ test: build
 
 coverage: build
 	$(HEADLESS) .build/tests/coverage.lua
+
+# On-demand multi-language :TaskbayLive Fennel suite against local Ollama (never runs in CI).
+test-live-ollama: build
+	$(HEADLESS) .build/tests/live_ollama/run.lua $(T)

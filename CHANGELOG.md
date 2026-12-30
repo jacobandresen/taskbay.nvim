@@ -2,7 +2,14 @@
 
 All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-30
+
+### Added
+
+- `:TaskbayLive` (`Space a l`) and `:TaskbayPause` (`F7`, plus clickable `● Live` / `[⏸ Pause]` winbar buttons in the agent terminal): keep the edited implementation file, its companion test file (including `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, and PascalCase `*Tests.*` / `*Test.*`, opened immediately when toggling Live on), and the pi agent terminal all visible in a 3-pane split view with a brief diff flash, normalize absolute agent paths to worktree-relative paths, announce `atomic_edit` feature labels, pace edits steadily (`live.delay_ms = 2000`), wait synchronously for `live.check_cmd` compile checks (`check_wait_ms`), check Neovim LSP ERROR diagnostics (with Treesitter fallback) preserving multi-line compiler output, jump the code window to the first error line and auto-feed errors back to the agent immediately (pausing on repeated identical errors, and confirming when errors are fixed), register a sequential `atomic_edit` tool in the pi driver so multi-file feature changes save together without mid-edit compile errors, focus the implementation window with `checktime` on `F7` pause for manual edits (guarding against resuming with unsaved buffer changes), and surface `paused` status in the panel header, `w` jump, `p` resume action, and tabline.
+- Opening the task list (`:Taskbay` / `Space a w`) in a folder without a Git repository now offers to initialize a local Git repository with an initial commit and open the task panel.
+- `:checkhealth taskbay` now checks whether `gh` is available even when `remote_enabled` is off, warning if it is missing.
+- On-demand Fennel `:TaskbayLive` + local Ollama test suite (`make test-live-ollama`, excluded from `make test`, `make coverage`, and GitHub Actions CI) with minimal `Makefile`-driven compile+link examples in C + SDL2, .NET (C#), TypeScript (web app), and Rust.
 
 ## [0.8.0] - 2026-12-30
 
@@ -496,6 +503,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.9.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.6.0...v0.6.1
