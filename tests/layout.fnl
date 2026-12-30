@@ -154,7 +154,7 @@
                    {:nvim_win_get_position position :nvim_win_get_width width} vim.api]
                (assert (title:find "working changes (1)" 1 true)
                        (.. "Diff title leads with scope and count: " title))
-               (assert (hints:find "C-g working/base" 1 true) (.. "Hints name the keys: " hints))
+               (assert (hints:find "C-g all since base" 1 true) (.. "Hints name the keys: " hints))
                (assert (<= (+ (. (position win) 2) (width win)) (. (position preview) 2))
                        "The list overlaps the diff")
                (assert (> (width preview) (width win)) "Preview must be wider")
@@ -381,7 +381,7 @@
                (set core.jobs.other {:activity :idle})
                (changed)
                (let [header (line 1)]
-                 (assert (header:find "2 of 3 agents running  ·  1 waiting for you  ·  3 tasks" 1
+                 (assert (header:find "2 of 3 agents running  ·  1 waiting for you (w)  ·  3 tasks" 1
                                       true)
                          header))
                (set core.jobs.other nil)

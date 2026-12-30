@@ -337,7 +337,7 @@
         (local reopened-tab (current-tab))
         (T.write (.. ws.path :/feature.txt) [:v2])
         (let [choices (finish-choices ws 2)]
-          (assert (vim.deep_equal choices [:Cancel open-pr]) (vim.inspect choices)))
+          (assert (vim.deep_equal choices [:Cancel open-pr "Edit commit message"]) (vim.inspect choices)))
         (assert (not (tab-valid? reopened-tab)) "Reopened tab must close after updating PR")
         (assert (= 1 (pr-count)) "Must update existing PR, not create a second one")))
 
@@ -528,7 +528,32 @@
         (: (vim.system [:git :-C root :remote :rename :upstream :origin]) :wait)
         (: (vim.system [:git :-C root :remote :remove :backup]) :wait)
         (: (vim.system [:git :-C root :branch :--set-upstream-to :origin/main :main]) :wait)
-        (assert ok err)))))
+        (assert ok err)))
+
+    (T.case "draft PR creation and PR statusCheckRollup syncing"
+      (fn []
+        (T.configure {:remote_enabled true :finish_mode :ask})
+        (local ws (T.prepare repository "Draft PR task"))
+        (core.open ws)
+        (T.write (.. ws.path :/draft.txt) [:v1])
+        (set T.messages [])
+        (T.choose [{:match :Finish :answer "Commit, push and open draft PR"}])
+        (finish ws)
+        (assert (T.has (table.concat T.messages "\n") "Opened draft PR #") (table.concat T.messages "\n"))
+        (local state (read-gh))
+        (local pr-entry (. state.prs (tostring ws.pr.number)))
+        (assert (= true pr-entry.isDraft) (vim.inspect pr-entry))
+        ;; Passing, pending, and failing statusCheckRollup update workspace.pr.checks via sync_prs.
+        (local gh-repo (T.await #(core.repository root :github)))
+        (each [_ [rollup expected]
+               (ipairs [[[{:conclusion :SUCCESS :status :COMPLETED}] :passing]
+                        [[{:status :IN_PROGRESS}] :pending]
+                        [[{:conclusion :FAILURE :status :COMPLETED}] :failing]])]
+          (set pr-entry.statusCheckRollup rollup)
+          (write-gh state)
+          (T.await #(core.sync_prs gh-repo))
+          (assert (= expected ws.pr.checks) (.. expected " expected, got " (tostring ws.pr.checks))))
+        (T.await #(core.delete ws))))))
 
 (T.issue :malformed-issues
   (fn []

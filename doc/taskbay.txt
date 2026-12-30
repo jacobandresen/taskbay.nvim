@@ -28,8 +28,8 @@ Requirements: Neovim 0.12+, Git 2.29+, make, the Fennel compiler (1.6.1,
 optional, for the GitHub integration.
 
 Installing fetches wei once and compiles the plugin: give your
-plugin manager "make" as the build step. When that did not happen since the last
-update, Taskbay compiles itself as Neovim starts, or says why it cannot.
+plugin manager "make" as the build step. When that did not happen since the
+last update, Taskbay compiles itself as Neovim starts, or says why it cannot.
 
 ==============================================================================
 2. AGENT GUIDELINES                                       *taskbay-guidelines*
@@ -51,10 +51,11 @@ agents run with your user's permissions.
 ==============================================================================
 3. WORKFLOW                                                 *taskbay-workflow*
 
-1. Space a n opens a new task with an Actions checklist. Write the title
-   after "# " and the body, then |:write|. Tasks are plain files:
-   .tasks/NNN-slug.md, with an optional .tasks/NNN.json for labels,
-   assignees, milestone, state and relations.
+1. Space a n opens a new task with an Actions checklist (or
+   ".tasks/template.md" when present). Write the title after "# " and the
+   body, then |:write|. Tasks are plain files: .tasks/NNN-slug.md, with an
+   optional .tasks/NNN.json for labels, assignees, milestone, state and
+   relations.
 2. Space a w opens the panel, the hub for everything. Enter starts a new task:
    taskbay creates <repo>-worktrees/N-title-slug on branch task/N-title-slug
    from HEAD and starts the agent in a tab of its own. When the title changes,
@@ -88,6 +89,7 @@ Global keys (see "keys" in |taskbay-options|; hints follow your mappings):
 
   Space a w       the task panel
   Space a n       write a new task
+  Space a d       diff picker for the current task (or repository)
   Space a p, F6   start, show or hide the current tab's agent (outside a task
                   tab: the main tab's agent, in the main checkout); Space a p
                   focuses a visible agent from another window
@@ -95,21 +97,24 @@ Global keys (see "keys" in |taskbay-options|; hints follow your mappings):
   Space a x       stop the current tab's task agent and close its tab
                   (worktree and session are kept; p in the panel resumes it)
   Space a s       send the file or selection to the agent (while one runs)
+  Space a D       send buffer diagnostics or quickfix errors to the agent
   Space a q       stop all agents and quit, after confirmation
   Space a G       turn the issue tracker integration on or off
 
 In the panel (? lists the keys):
 
   Enter, 1-9      go to the task (a new one starts)
-  p / x           start or resume the agent / stop it and close its tab
-                  (worktree and conversation are kept)
+  Tab             mark / unmark rows for batch p, x, c, X (Esc clears)
+  p / x / K       start / stop / stop all running agents (without quitting)
   c               ask an idle agent to continue
   R               restart in a new conversation
-  m               finish: commit, then merge locally or push and open a PR
-  d               diff (falls back to recorded base when worktree is clean)
-  v / f           task text / fields
-  X               delete the task, its worktree, branch and session
-  P               plan the open tasks (|:TaskbayPlan|)
+  m               finish: commit (message editable when changes exist), then
+                  merge locally or push and open a PR (or draft PR); reports
+                  any tasks newly unblocked
+  d / t           diff (working/base scope) / run finish_check on demand
+  v / f / o       task text / fields / open linked PR or issue URL in browser
+  X / C / H       delete / prune finished / hide or show finished tasks
+  P / / / w       plan tasks / filter rows / jump to a waiting agent
   n r [ ] q       new task / refresh / pages / close
   e / I / S       export / import / sync all issues (integration on)
 
@@ -132,10 +137,12 @@ In a task buffer: |:write| saves, Tab flips to its fields, Space a e asks the
 task's agent to revise the text, Space a P publishes a tracker draft.
 
 In both pickers |/| searches the list, Ctrl-d and Ctrl-u scroll the preview,
-and q or Escape closes.
+and q or Escape closes. Confirmation menus also accept 1-9 to choose and n to
+cancel.
 
 In the diff picker: Enter opens the file, Ctrl-g switches working/base scope,
-Ctrl-r refreshes.
+Ctrl-r refreshes, s pastes a review note on the file to the task's agent, and
+m finishes the task.
 
 In the import picker: Enter imports the marked issues (Tab marks one),
 Ctrl-o opens a draft, Ctrl-s searches, Ctrl-a filters assigned to you,
@@ -151,25 +158,39 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     Write a new task; with a title, create it at once.
 
 :TaskbayPlan [milestone]                                        *:TaskbayPlan*
-    Plan the open local tasks (all, or a milestone's) as lines of wei
-    (https://github.com/aklt/wei). Every change is written to the tasks: >
-        (A) (3) Foundation task +v0.3 _1
-        (B) (5) Storage task +v0.3 #1 _2
+    Plan the open local tasks (all, or a milestone's; Tab completes
+    milestones) as lines of wei (https://github.com/aklt/wei). Every change is
+    written to the tasks: >
+        (A) (3) Foundation task +v0.3
+        (B) (5) Storage task +v0.3 #1
 <
     line order  kept in .tasks/NNN.json: O and a line's key, S-Up, S-Down, S
     (A)-(C)     the labels P1-P3: V and the letter
     (0)-(9)     estimate, kept in .tasks/NNN.json: V and the digit
-    +name       milestone, spaces as "_": E
-    #n          blocked by task n: E; G selects a task's prerequisites
+    +name       milestone, spaces as "_": M (menu) or E
+    #n          blocked by task n: B and a line's key, or E; G selects them
     x           closed, after confirmation: D
+    Enter opens the cursor task, L launches ready selected task(s) (or opens
+    a started one), Esc cancels a mode or clears selection,
     0-9 a-z and Space select lines, A adds a task, U and R undo and redo, F
-    selects by text, P yanks the lines, ? lists all keys and Q closes. E opens
-    the lines in a window; |:write| applies them. Titles are edited in the
-    task's text; title words that wei would read as something else show in
-    quotes. #n and _n are the task's number in base 36 (task 10 is _a).
-    In a new task, a word in quotes stays a word: "#3". Tasks changed elsewhere
-    meanwhile are shown again, without your last change.
+    selects by text, C toggles base-36 ids (_a for task 10), P yanks the
+    lines, ? lists all keys and Q closes. E opens the lines in a buffer;
+    |:write| applies them. Titles are edited in the task's text; title words
+    that wei would read as something else show in quotes.
+    In a new task, a word in quotes stays a word: "#3". Tasks changed
+    elsewhere meanwhile are shown again, without your last change.
     At most 36 tasks are shown; plan one milestone when there are more.
+
+:TaskbayDiff                                                    *:TaskbayDiff*
+    Open the changed-files picker for the current task (or repository).
+
+:TaskbayCheck                                                  *:TaskbayCheck*
+    Run `finish_check` in the current task's worktree without finishing; on
+    failure, offers to ask the agent to fix it.
+
+:TaskbayDiagnostics                                      *:TaskbayDiagnostics*
+    Send the current buffer's diagnostics (or quickfix errors) to the live
+    agent.
 
 :TaskbayImport[!] [number|url]                                *:TaskbayImport*
     Import an issue (by number or URL) as a local task without duplicating an
@@ -195,12 +216,16 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     Stop the current task's agent and close its tab; its worktree and
     session are kept.
 
+:TaskbayStopAll                                              *:TaskbayStopAll*
+    Stop all running agents without quitting Neovim (confirmed).
+
 :TaskbayQuit                                                    *:TaskbayQuit*
     Stop all agents and quit, after confirmation.
 
 :checkhealth taskbay                                          *taskbay-health*
-    Check Neovim, Git, the options, the state directory, the
-    agent and (with the integration on) the gh login.
+    Check Neovim, Git, Fennel and compiled lua/ freshness, options, the state
+    directory, repository scope, missing worktrees, the agent and (with the
+    integration on) the gh login.
 
 ==============================================================================
 6. OPTIONS                                                   *taskbay-options*
@@ -216,9 +241,9 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     worktree_setup = nil,    -- shell command that prepares a new worktree
     startup_agent = false,   -- true shows the main tab's agent at startup
     state_dir = vim.fn.stdpath("state") .. "/taskbay",
-    keys = {},               -- any subset of: panel, new, agent, toggle,
-                             -- task, send, quit, stop, remote, revise,
-                             -- publish
+    keys = {},               -- any subset of: panel, new, diff, agent,
+                             -- toggle, task, send, diagnostics, quit, stop,
+                             -- remote, revise, publish
     pi = { cmd = "pi", args = {}, provider = nil, model = nil,
            show_on_startup = false }, -- show the pi terminal when starting
   })
@@ -255,7 +280,8 @@ The current options table.
 7. LUA API                                                       *taskbay-api*
 
 require("taskbay").statusline()                         *taskbay.statusline()*
-    The task tab's agent, task, status and (once known) model, for a statusline.
+    The task tab's agent, task, status and (once known) model, for a
+    statusline.
 
 require("taskbay").review()                                 *taskbay.review()*
     The changed-files picker of the current task, else of the repository.

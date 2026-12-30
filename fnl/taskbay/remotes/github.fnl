@@ -151,9 +151,29 @@
      : url
      :path repo.root}))
 
+(fn check-state [rollup]
+  (when (and (= :table (type rollup)) (< 0 (length rollup)))
+    (var pending false)
+    (var failing false)
+    (each [_ item (ipairs rollup)]
+      (when (= :table (type item))
+        (let [conclusion (: (or (text item.conclusion) "") :upper)
+              state (: (or (text item.state) (text item.status) "") :upper)]
+          (if (or (= :FAILURE conclusion) (= :ERROR conclusion) (= :TIMED_OUT conclusion)
+                  (= :CANCELLED conclusion) (= :FAILURE state) (= :ERROR state))
+              (set failing true)
+              (or (= :PENDING state) (= :IN_PROGRESS state) (= :QUEUED state)
+                  (and (= "" conclusion) (not= :SUCCESS state) (not= :COMPLETED state)))
+              (set pending true)))))
+    (if failing :failing pending :pending :passing)))
+
 (fn normalise-pr [raw]
   (assert (and (= :table (type raw)) (valid-id? raw.number)) "Unexpected PR data from gh")
-  {:number raw.number :url (text raw.url) :head (text raw.headRefName) :state (state-of raw)})
+  {:number raw.number
+   :url (text raw.url)
+   :head (text raw.headRefName)
+   :state (state-of raw)
+   :checks (check-state raw.statusCheckRollup)})
 
 ;; gh matches --head by branch name alone, so a fork's PR from a same-named branch is listed too:
 ;; skip those, or finishing would adopt someone else's PR and push to a branch it does not use.
@@ -165,17 +185,18 @@
       (when (not= true raw.isCrossRepository) (normalise-pr raw)))))
 
 (fn M.create_pr [repo opts]
-  (let [output (gh [:pr :create :--repo (slug repo) :--head opts.head :--base opts.base
-                    :--title opts.title :--body-file "-"]
-                   repo.root opts.body true)
-        url (output:match (.. "https?://" (vim.pesc (slug repo)) "/pull/%d+"))
-        number (and url (tonumber (url:match "/pull/(%d+)$")))]
-    (assert (valid-id? number) (.. "Unexpected PR URL; inspect GitHub before retrying: " (vim.trim output)))
-    {: number : url :head opts.head :state :open}))
+  (let [args [:pr :create :--repo (slug repo) :--head opts.head :--base opts.base
+              :--title opts.title :--body-file "-"]]
+    (when opts.draft (table.insert args :--draft))
+    (let [output (gh args repo.root opts.body true)
+          url (output:match (.. "https?://" (vim.pesc (slug repo)) "/pull/%d+"))
+          number (and url (tonumber (url:match "/pull/(%d+)$")))]
+      (assert (valid-id? number) (.. "Unexpected PR URL; inspect GitHub before retrying: " (vim.trim output)))
+      {: number : url :head opts.head :state :open})))
 
 (fn M.pr_status [repo number]
   (normalise-pr (decode (gh [:pr :view (tostring number) :--repo (slug repo)
-                             :--json "number,url,state,headRefName"]
+                             :--json "number,url,state,headRefName,statusCheckRollup"]
                             repo.root nil true))))
 
 M

@@ -72,17 +72,42 @@
       (M.review workspace (if (= :working scope) :issue :working))
       (core.warn "Base comparison requires a task workspace")))
 
+(fn review-note [item workspace]
+  (core.task (fn []
+               (let [job (core.live_job workspace)]
+                 (if (not job)
+                     (core.warn (.. "Start the agent first (" (core.key :agent) ")"))
+                     (core.prompting job)
+                     (do
+                       (core.show workspace)
+                       (core.warn "The agent is asking a question in its terminal; answer it first"))
+                     (let [note (core.input (.. "Comment on " item.file ": "))]
+                       (when (and note (not= "" (vim.trim note)))
+                         (assert (core.paste workspace
+                                             (.. "Review note on " (vim.json.encode item.file)
+                                                 ":\n" (vim.trim note)))
+                                 "The agent is busy with a question or has stopped; nothing was sent")
+                         (core.show workspace)
+                         (core.info "Review note pasted into the agent; press Enter there to submit"))))))))
+
 (fn pick [workspace path rows scope]
-  (picker.open {:title (: " %s (%d)%s " :format (. scope-names scope) (length rows)
-                          (if workspace (.. " · " (tasks.label workspace)) ""))
-                :footer " Enter open  q close "
-                :hints " C-g working/base  C-r refresh "
-                :items rows
-                :format format-row
-                : preview
-                :confirm (fn [[item] close] (confirm item workspace path close))
-                :keys {:<C-g> #(switch-scope workspace scope)
-                       :<C-r> #(M.review workspace scope)}}))
+  (let [keys {:<C-g> #(switch-scope workspace scope)
+              :<C-r> #(M.review workspace scope)}]
+    (when workspace
+      (set keys.m #(core.task #(core.finish workspace)))
+      (set keys.s #(review-note $ workspace)))
+    (picker.open {:title (: " %s (%d)%s " :format (. scope-names scope) (length rows)
+                            (if workspace (.. " · " (tasks.label workspace)) ""))
+                  :footer " Enter open  / search  q close "
+                  :hints (if workspace
+                             (.. (if (= :working scope) " C-g all since base" " C-g working")
+                                 "  C-r refresh  s comment  m finish ")
+                             " C-g working/base  C-r refresh ")
+                  :items rows
+                  :format format-row
+                  : preview
+                  :confirm (fn [[item] close] (confirm item workspace path close))
+                  : keys})))
 
 ;; The changed files of the asked scope. Without one: the working changes, or, when a task has
 ;; none, everything since its base. Returns the rows and the scope they belong to.

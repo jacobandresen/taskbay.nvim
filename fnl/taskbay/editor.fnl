@@ -406,8 +406,9 @@
   (let [{: key} core
         driver (tasks.driver target)]
     (if (= :local target.source)
-        (.. "  Task  ·  :write save  ·  Tab fields  ·  " (key :revise) " revise  ·  "
-            (key :panel) " panel ")
+        (.. "  Task  ·  :write save  ·  Tab fields  ·  "
+            (if (< 0 (length (core.workspaces_of target))) (.. (key :revise) " revise  ·  ") "")
+            (key :panel) (if (< 0 (length (core.workspaces_of target))) " panel " " start "))
         (.. " " driver.glyph " " driver.title " draft #" target.number
             "  ·  :write save  ·  Tab fields  ·  " (key :publish) " publish  ·  " (key :revise)
             " revise "))))
@@ -604,8 +605,9 @@
         buf (acwrite-buffer name)
         options (. vim.bo buf)]
     (set options.filetype :markdown)
-    ;; New tasks start with an Actions checklist: the agent works through and keeps it current.
-    (vim.api.nvim_buf_set_lines buf 0 -1 false ["# " "" "## Actions" "" "- [ ] "])
+    ;; New tasks start with .tasks/template.md when present, else an Actions checklist.
+    (vim.api.nvim_buf_set_lines buf 0 -1 false
+                                (vim.list_extend ["# " ""] (vim.split (tasks.template repo) "\n")))
     (core.code_window)
     (vim.api.nvim_win_set_buf 0 buf)
     (core.winbar buf (.. "  New task  ·  :write creates  ·  " (core.key :panel) " starts "))

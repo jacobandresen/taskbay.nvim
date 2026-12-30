@@ -202,6 +202,42 @@
                              "This file is outside the current task's worktree; switch task tabs before sending"
                              "This file is outside the agent's directory")))))))
 
+(local severities [:ERROR :WARN :INFO :HINT])
+
+(fn format-diagnostics [source]
+  (let [buf-diags (vim.diagnostic.get source)
+        file (vim.api.nvim_buf_get_name source)]
+    (if (< 0 (length buf-diags))
+        (vim.tbl_map (fn [d]
+                       (: "%s:%d: [%s] %s" :format (vim.fn.fnamemodify file ":.")
+                          (+ 1 d.lnum) (or (. severities d.severity) :DIAG) (core.clean d.message)))
+                     buf-diags)
+        (icollect [_ item (ipairs (vim.fn.getqflist))]
+          (when (not= "" (vim.trim (or item.text "")))
+            (let [name (if (< 0 item.bufnr) (vim.fn.fnamemodify (vim.api.nvim_buf_get_name item.bufnr) ":.") "")]
+              (: "%s%s%s" :format name (if (< 0 item.lnum) (.. ":" item.lnum ": ") ": ")
+                 (core.clean item.text))))))))
+
+(fn M.send_diagnostics []
+  (let [workspace (core.current)
+        source (vim.api.nvim_get_current_buf)
+        buf (when (not workspace) (running))
+        job (and workspace (core.live_job workspace))]
+    (if (not (or buf job))
+        (core.warn (.. "Start the agent first (" (core.key :agent) ")"))
+        (core.prompting job)
+        (do
+          (core.show workspace)
+          (core.warn "The agent is asking a question in its terminal; answer it, then send again"))
+        (let [lines (format-diagnostics source)]
+          (if (= 0 (length lines))
+              (core.info "No diagnostics in this buffer or quickfix list")
+              (let [channel (if job job.channel (. vim.bo buf :channel))
+                    text (.. "Diagnostics:\n```\n" (table.concat lines "\n") "\n```\n")]
+                (when (deliver channel text)
+                  (if workspace (core.show workspace) (show-standalone buf))
+                  (vim.cmd :startinsert))))))))
+
 (fn M.send [visual]
   (let [workspace (core.current)
         source (vim.api.nvim_get_current_buf)]

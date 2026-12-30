@@ -236,6 +236,15 @@
           (math.max next (+ 1 workspace.number))
           next))))
 
+(local default-template "## Actions\n\n- [ ] ")
+
+;; The body a new task starts with: .tasks/template.md when present, else an Actions checklist.
+(fn M.template [repo]
+  (let [path (.. (task-directory repo) :/template.md)]
+    (if (vim.uv.fs_stat path)
+        (vim.trim ((. (core) :read) path))
+        default-template)))
+
 (fn create-file [repo directory title ?body]
   (let [number (next-id repo)
         task (M.local_target repo number (: "%03d-%s.md" :format number (slug title)))

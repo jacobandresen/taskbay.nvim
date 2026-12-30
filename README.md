@@ -34,21 +34,24 @@ Without `build = "make"`, or when that failed, Taskbay compiles itself at the ne
 
 | Key                | Action |
 | ------------------ | ------ |
-| `Space a n`        | Write a Markdown task; `:write` saves it |
-| `Space a w`        | Open the task panel (`?` lists its keys) |
-| `P` in the panel   | Plan: order, estimate, prioritise and link the open tasks |
-| `Enter`            | Launch from `HEAD` in a separate worktree and tab |
-| `d` · `c` · `R`    | Inspect diff · continue · restart with current task |
-| `m`                | Commit and merge into your checkout (or push and open a PR; confirmed) |
+| `Space a n`        | Write a Markdown task (uses `.tasks/template.md` if present); `:write` saves it |
+| `Space a w`        | Open the task panel (`Tab` mark for batch `p`/`x`/`c`/`X`, `K` stop all, `/` filter, `?` keys) |
+| `P` in the panel   | Plan: order, estimate, prioritise, link and launch the open tasks |
+| `Enter`            | Launch from `HEAD` (or stack on an in-review blocker's branch) in a worktree and tab |
+| `Space a d` / `d`  | Inspect diff (`s` comments to agent, `m` finishes) · `c` continue · `R` restart |
+| `m`                | Commit (editable message) and merge into your checkout (or push PR / draft PR; confirmed) |
+| `Space a s` / `Space a D` | Send file/selection or buffer/quickfix diagnostics to the live agent |
 | `Space a x`        | Stop the current tab's task agent and close its tab; `p` in the panel resumes it |
 | `Space a p` / `F6` | Start, show or hide the tab's agent (`Space a p` focuses it); outside task tabs it runs in the main checkout |
 
 Up to `max_agents` agents (3) run at once. Extra tasks are prepared; press `p`
-in the panel when a slot is free.
-`Space a G` turns on GitHub: import picked issues or sync all (`I` / `S`) as local
+in the panel when a slot is free (`Tab` marks rows for batch `p`/`x`/`c`/`X`, `H` hides finished
+tasks, `C` prunes them, `t` runs `finish_check`, `w` jumps to a waiting agent, `o` opens a PR/issue
+URL). `Space a G` turns on GitHub: import picked issues or sync all (`I` / `S`) as local
 tasks without duplicates, and publish tasks as issues (`e`).
 Finishing merges your branch into the task's worktree first, so conflicts never reach
-your checkout. `:checkhealth taskbay` checks the setup.
+your checkout (choosing to resolve them yourself opens the conflicting files in quickfix).
+`:checkhealth taskbay` checks the setup.
 
 ![planning demo: prioritise, estimate, sort and link tasks, then finish one to make the next ready](demo/plan.gif)
 
@@ -56,13 +59,15 @@ your checkout. `:checkhealth taskbay` checks the setup.
 [wei](https://github.com/aklt/wei) lines and writes every change to the tasks. wei's keys work as in wei:
 
 ```text
- 0 (A) (3) Foundation task +v0.3 _1            ready
- 1 (B) (5) Storage task +v0.3 #1 _2            blocked by #1
+ 0 (A) (3) Foundation task +v0.3               #1 ready
+ 1 (B) (5) Storage task +v0.3 #1               #2 blocked by #1
 ```
 
-`O` or `Shift+Up`/`Shift+Down` order, `V` sets priority (`A`-`C`) or estimate (`0`-`9`), `E` edits
-milestone (`+v0.3`) and prerequisites (`#1`), `D` closes (confirmed), `A` adds, `U` undoes, `?` lists
-the rest. `#1` and `_1` are task numbers in base 36, as in wei: task 10 is `_a`. A change that would
+`O` or `Shift+Up`/`Shift+Down` order, `V` sets priority (`A`-`C`) or estimate (`0`-`9`), `B`
+toggles a prerequisite by its line key, `M` sets or clears the milestone, `L` launches ready
+task(s), `Enter` opens the task, `E` edits the raw lines, `D` closes (confirmed), `A` adds, `U`
+undoes, `Esc` cancels or clears selection, `C` shows base-36 ids (`_a` for task 10), `?` lists the
+rest. A change that would
 make tasks block each other, or that is based on outdated tasks, is refused with the reason. The panel
 marks tasks with prerequisites `blocked` or `ready`; a blocked one does not start. An agent is told which
 tasks its own builds on and whether they are finished.

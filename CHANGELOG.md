@@ -4,6 +4,28 @@ All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
+### Added
+
+- `:TaskbayDiff` and `Space a d` (`keys.diff`) open the diff picker directly from any task tab or the main checkout; inside a task's diff picker, `s` pastes a review note on the selected file into the agent and `m` finishes the task.
+- `:TaskbayCheck` and `t` in the panel run `finish_check` on demand without finishing, with the same "Ask the agent to fix it" option on failure.
+- `:TaskbayDiagnostics` and `Space a D` (`keys.diagnostics`) send the current buffer's LSP diagnostics (or quickfix errors) to the live agent.
+- Finishing a task with uncommitted changes offers `Edit commit message` before committing and merging or pushing; finishing via PR offers opening a draft PR (`--draft`), and `sync_prs` tracks PR CI check status (`✓` passing, `✗` failing, `…` pending) in the panel.
+- `.tasks/template.md`, when present in a repository, is used as the initial body for new tasks (`:TaskbayNew` and `Space a n`).
+- In the task panel: `Tab` marks rows for batch `p`/`x`/`c`/`X` (with a dynamic marked footer; `Esc` clears marks), `H` hides or shows finished tasks, `K` (and `:TaskbayStopAll`) stops all running agents without quitting Neovim, `/` filters rows by number, title, status, priority or milestone (`Esc` clears the filter and restores the cursor), `w` jumps to a waiting agent (hinted inline as `(w)`), `o` opens the linked PR or issue URL in the browser, `C` prunes all finished tasks after confirmation, and narrow terminals drop milestones before squeezing titles.
+- UX polish: confirmation menus accept `1`–`9` to choose and `n` to cancel; both pickers advertise `/ search` (and the diff picker names the alternate scope); `:TaskbayPlan` gives gentle hints when `q`/`j`/`k` miss a line; unstarted task buffers show a start hint instead of `revise`; choosing `Resolve them myself` on merge conflicts populates quickfix and opens the first conflicting file; `finishing`/`deleting` busy states surface live; and the tabline highlights errored task tabs (`TaskbayTabError`, linked to `DiagnosticError`).
+- `:checkhealth taskbay` also checks `fennel`, compiled `lua/` freshness against `fnl/`, current repository scope, configured `finish_check`/`worktree_setup`, and saved tasks with missing worktrees.
+- Launching a task whose single unfinished blocker is `in review` offers to stack on that blocker's branch instead of `HEAD`; finishing a task reports any dependent tasks that just became ready.
+- In `:TaskbayPlan`: `L` launches the ready selected task(s) (or opens an already-started one).
+
+### Changed
+
+- `:TaskbayPlan`: `B` toggles a prerequisite by its line key (no raw edit or base-36 ids needed), `M` sets or clears the milestone from a menu, `Enter` opens the cursor task, `Esc` clears selection outside a mode, `:TaskbayPlan` completes open milestones, base-36 `_id` tokens start hidden (`C` toggles them) while every line shows its `#N` task number, and `?` and mode hints match what Taskbay supports.
+- The task panel orders pending tasks by their plan rank and shows priority (`P1`–`P3`) and milestone (`+name`) on rows.
+- The tabline highlights non-current task tabs whose agent is `waiting` (`TaskbayTabWaiting`, linked to `DiagnosticWarn`).
+- `:TaskbaySync` tab-completes `all`, `open` and `closed`.
+
 ## [0.7.0] - 2026-12-29
 
 ### Changed
@@ -474,6 +496,7 @@ Hardening against races and error states ([#58](https://github.com/jacobandresen
 
 First release.
 
+[0.8.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jacobandresen/taskbay.nvim/compare/v0.5.0...v0.6.0
