@@ -2,6 +2,24 @@
 
 All notable changes to taskbay.nvim. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+## [0.10.0] - 2027-01-01
+
+### Added
+
+- `:TaskbayStart`, `:TaskbayFinish`, `:TaskbayContinue`, and `:TaskbayWaiting` commands act directly without opening the panel; in the task panel, `L` toggles `:TaskbayLive` inline (with a `● live` badge on active rows) and double-click (`<2-LeftMouse>`) opens or starts a task (and opens files in the diff/import pickers).
+- Bundled general-purpose language and workflow `pi` skills in `agents/pi/skills/` (`c-lang`, `c-sdl2`, `dotnet-csharp`, `lean-coding`, `rust-cargo`, `task-decompose`, `ts-webapp`, `verify-and-fix`, alongside `taskbay-live`), loaded contextually per task via `--skill` and `--append-system-prompt` so smaller local models receive only the active task's skills directly in the system prompt.
+- `pi` extension safety & ergonomics guards in `agents/pi/extension.ts`: block `write`/`edit` paths escaping the task worktree (while normalizing typo'd same-prefix sibling worktree paths in place), block whole-filesystem `find /...` bash scans, and normalize inline `target:\tcmd` Makefile writes onto TAB-indented recipe lines.
+- Unified all 19 from-scratch (zero-starter-code) on-demand Ollama examples into a single 3-file harness (`tests/live_ollama/{examples,driver,run}.fnl`) behind one `make test-live` target (`T="--list | live | cube | <name>..."`), including 4 new examples (`c_ringbuf`, `rust_kv`, `dotnet_inventory`, `ts_parser`) and converting the 4 `:TaskbayLive` workflow examples to start from empty repositories.
+
+### Changed
+
+- UX polish: confirmation menus prefix choices with `1.`–`9.` matching their number shortcuts and wrap long detail lines cleanly; diff picker adds `t` to run `finish_check` directly; tabline and statusline show `paused` consistently while a task is paused; `?` help lists the `live` and `pause` keys; the panel header surfaces errored task counts (`1 error (w)`) and `w` jumps to errored tasks after waiting/paused ones; `:TaskbayDiagnostics` falls back to worktree-wide LSP `ERROR` diagnostics when the current buffer and quickfix list are empty; `:checkhealth taskbay` reports `live.check_cmd` when configured.
+- `:TaskbayLive` check commands now combine both `stdout` and `stderr` (preserving `tsc` and `dotnet build` diagnostics under `make`), unset `MAKELEVEL` and strip blank lines from the 15-line diagnostic cap, wait up to 15 s (`check_wait_ms`) for compiled toolchains, and jump to `(line,col):` compiler diagnostics in addition to `:line:`.
+- `:TaskbayLive` companion test discovery now covers C headers (`include/*.h` -> `tests/test_*.c`), bidirectional Rust `src/lib.rs` <-> `tests/*.rs`, C# `Tests/` directories (ignoring `obj/`/`bin/`/`target/`/`dist/`), and TypeScript `__tests__/` / `tests/*.test.ts`.
+- `:TaskbayLive` errors are returned directly to the agent tool loop without aborting the turn, and pending idle notifications cancel automatically when superseded by a newer edit; starting or restarting an agent resets the per-run edit sequence and clears stale `live-check.json`.
+
 ## [0.9.2] - 2026-12-30
 
 ### Added

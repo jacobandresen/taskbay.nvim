@@ -140,10 +140,10 @@
         (add (.. "## Resuming\n- A previous run stopped in this worktree."
                  "\n- Run `git status -s` and `git diff --stat` first (inspect diffs only for files you need)."
                  "\n- Keep completed work, state what remains, and continue without redoing finished steps.")))
-      (add (.. "## Rules\n- Complete `- [ ]` items one by one (if none exist, list concrete actions first, then complete them)."
+      (add (.. "## Rules\n- Complete `- [ ]` items one by one (if none exist, implement the requested changes directly)."
                (if multi-step "\n- Focus on one `- [ ]` item per turn; run /compact if context grows large." "")
                (if ((. (require :taskbay.live) :active) workspace)
-                   "\n- Live sync is active: work on ONE small feature at a time so the codebase compiles at every step (use atomic_edit when a change must update multiple files together)."
+                   "\n- Live sync is active: keep the worktree compiling at each step (write implementation files before tests; use atomic_edit only when an existing signature changes across files)."
                    "")
                "\n- Stay within this task's scope; do not start background processes."
                "\n- Run relevant tests with a timeout and report actual results."
@@ -391,6 +391,7 @@
         (let [run (random-id 24)
               spec {:session workspace.session
                     :session_file workspace.session_file
+                    :cwd workspace.path
                     :name (tasks.label workspace)}]
           (when fresh
             (set spec.prompt_file (.. (directory workspace) "/" run :-task.md))
@@ -398,7 +399,7 @@
           (let [argv (agent.command spec)
                 previous (. core.jobs workspace.id)]
             (when (claim-run workspace run)
-              ((. (require :taskbay.live) :sync_control) workspace)
+              ((. (require :taskbay.live) :reset_run) workspace)
               (let [job (launch workspace agent spec run argv previous)]
                 (set workspace.started true)
                 (try workspace core.save)

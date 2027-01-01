@@ -35,7 +35,20 @@
           (assert (and (vim.tbl_contains argv :--thinking) (vim.tbl_contains argv :--provider)
                        (vim.tbl_contains argv :--skill)
                        (vim.tbl_contains argv (.. pi.dir :/skills)))
-                  (vim.inspect argv)))))))
+                  (vim.inspect argv)))
+        ;; Contextual skill loading: Rust prompt loads core + rust-cargo only (omits unrelated language skills).
+        (let [pfile (.. T.temp :/rust-prompt.md)
+              _ (vim.fn.writefile ["# Add Rust parser" "" "Edit src/lib.rs and Cargo.toml."] pfile)
+              argv (pi.command {:session :s :name :n :prompt_file pfile :cwd repository.root})]
+          (assert (vim.tbl_contains argv (.. pi.dir :/skills/taskbay-live)) (vim.inspect argv))
+          (assert (vim.tbl_contains argv (.. pi.dir :/skills/task-decompose)) (vim.inspect argv))
+          (assert (vim.tbl_contains argv (.. pi.dir :/skills/rust-cargo)) (vim.inspect argv))
+          (assert (vim.tbl_contains argv :--append-system-prompt) (vim.inspect argv))
+          (assert (vim.tbl_contains argv (.. pi.dir :/skills/lean-coding/SKILL.md)) (vim.inspect argv))
+          (assert (vim.tbl_contains argv (.. pi.dir :/skills/rust-cargo/SKILL.md)) (vim.inspect argv))
+          (assert (not (vim.tbl_contains argv (.. pi.dir :/skills/dotnet-csharp))) (vim.inspect argv))
+          (assert (not (vim.tbl_contains argv (.. pi.dir :/skills/c-sdl2))) (vim.inspect argv))
+          (assert (not (vim.tbl_contains argv (.. pi.dir :/skills/c-sdl2/SKILL.md))) (vim.inspect argv)))))))
 
 (local task (tasks.create repository "Pi hardening"))
 (local workspace (T.await #(core.prepare repository task :main true)))

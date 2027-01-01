@@ -38,12 +38,14 @@
     (set missing {:gh true})
     (has (check) "warn: gh is not installed")
     (set missing {})
-    (T.configure {:remote_enabled true :finish_check "make test" :worktree_setup "npm ci"})
+    (T.configure {:remote_enabled true :finish_check "make test" :worktree_setup "npm ci"
+                  :live {:check_cmd "make check"}})
     (let [text (check)]
       (has text "ok: gh is logged in")
       (has text "info: finish_check: make test")
-      (has text "info: worktree_setup: npm ci"))
-    (T.configure {:remote :gitlab :finish_check nil :worktree_setup nil})
+      (has text "info: worktree_setup: npm ci")
+      (has text "info: live.check_cmd: make check"))
+    (T.configure {:remote :gitlab :finish_check nil :worktree_setup nil :live {:check_cmd nil}})
     (has (check) "info: Issue tracker driver: gitlab")
     (T.configure {:remote :github})
     ;; Repository scope (inside vs outside) and missing worktrees.

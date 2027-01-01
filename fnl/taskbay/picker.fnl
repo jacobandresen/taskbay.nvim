@@ -125,6 +125,7 @@
     (core.on :WinClosed {:pattern (tostring side) :once true} #(close win))
     (core.on :CursorMoved {:buffer list} on-move)
     (map :<CR> accept)
+    (map :<2-LeftMouse> accept)
     (map :q #(close win))
     (map :<Esc> #(close win))
     (when opts.multi (map :<Tab> mark))
@@ -156,16 +157,18 @@
 ;; Ask for one of choices below the details; done gets it, or nil when the menu is closed.
 (fn M.select [title details choices done]
   (let [buf (scratch)
+        numbered (<= (length choices) 9)
+        shown (if numbered (icollect [i c (ipairs choices)] (: "%d. %s" :format i c)) choices)
         lines (vim.list_extend (if (< 0 (length details)) (vim.list_extend [""] details) []) [""])
         above (length lines)
-        lines (vim.list_extend lines choices)
+        lines (vim.list_extend lines shown)
         widest (accumulate [widest (math.max 28 (+ 4 (vim.fn.strdisplaywidth title))) ; the footer fits
                              _ line (ipairs lines)]
                  (math.max widest (+ 2 (vim.fn.strdisplaywidth line))))
         {: width} (M.geometry (math.min widest 100) 1)
         height (accumulate [height 1 _ line (ipairs lines)]
                  (+ height (math.max 1 (math.ceil (/ (vim.fn.strdisplaywidth line) width)))))
-        footer (if (<= (length choices) 9)
+        footer (if numbered
                    (: " 1-%d / Enter choose  q cancel " :format (length choices))
                    " Enter choose  q cancel ")
         win (M.float buf #(M.geometry width height)
@@ -177,6 +180,7 @@
     (write buf lines)
     (tset (. vim.bo buf) :filetype :taskbay_menu)
     (tset (. vim.wo win) :cursorline true)
+    (tset (. vim.wo win) :wrap true)
     (tset (. vim.wo win) :linebreak true)
     (vim.api.nvim_win_set_cursor win [(+ above 1) 0])
     ;; The cursor stays on the choices.

@@ -36,7 +36,7 @@
         payload {:enabled state.enabled
                  :paused state.paused
                  :delay_ms cfg.delay_ms
-                 :check_wait_ms (if (effective-check-cmd) 5000 0)}]
+                 :check_wait_ms (if (effective-check-cmd) 15000 0)}]
     (pcall core.write (.. (state-dir workspace) :/live.json) (vim.json.encode payload))))
 
 ;; Write live-check.json so the agent driver learns whether the latest edit compiled cleanly.
@@ -86,6 +86,17 @@
     (state.timer:close))
   (set state.timer nil))
 
+;; Reset per-run sequence and stale check state when a new agent run starts.
+(fn M.reset_run [workspace]
+  (let [state (state-of workspace)]
+    (stop-timer state)
+    (set state.last_seq 0)
+    (set state.last_check nil)
+    (set state.last_error_hash nil)
+    (set state.error_repeats 0)
+    (uv.fs_unlink (.. (state-dir workspace) :/live-check.json))
+    (M.sync_control workspace)))
+
 (fn M.cleanup [workspace]
   (let [state (. states workspace.id)]
     (when state (stop-timer state))
@@ -108,46 +119,60 @@
                      (vim.api.nvim_buf_clear_namespace buf ns 0 -1))
                   1500)))
 
+(local skip-dirs {:.git true :.build true :.tasks true :lua true :node_modules true
+                  :target true :bin true :obj true :dist true})
+
 (fn test-file? [rel]
   (let [base (vim.fs.basename rel)]
-    (or (vim.startswith rel :tests/) (vim.startswith rel :test/) (vim.startswith rel :__tests__/)
+    (or (vim.startswith rel :tests/) (vim.startswith rel :test/)
+        (vim.startswith rel :Tests/) (vim.startswith rel :__tests__/)
+        (not= nil (rel:find "/__tests__/" 1 true))
         (not= nil (base:match "^test_")) (not= nil (base:match "_test%."))
         (not= nil (base:match "%.test%.")) (not= nil (base:match "%.spec%."))
         (not= nil (base:match "Tests?%.")))))
 
 (fn ignored-impl? [rel]
-  (or (test-file? rel) (vim.startswith rel :.git/) (vim.startswith rel :.build/)
-      (vim.startswith rel :lua/) (vim.startswith rel :node_modules/)))
+  (or (test-file? rel) (not= nil (. skip-dirs (or (rel:match "^([^/]+)/") "")))))
+
+(fn find-impl [root stem ext]
+  (let [clean (-> stem (: :gsub "^test_" "") (: :gsub "_test$" "")
+                  (: :gsub "%.test$" "") (: :gsub "%.spec$" "") (: :gsub "Tests?$" ""))
+        prefix (.. root "/")]
+    (or (accumulate [found nil _ path (ipairs (vim.fs.find (.. clean "." ext) {:path root :type :file :limit 10}))
+                     &until found]
+          (when (vim.startswith path prefix)
+            (let [cand (path:sub (+ 1 (length prefix)))]
+              (when (not (ignored-impl? cand)) cand))))
+        (when (and (= :rs ext) (uv.fs_stat (.. root :/src/lib.rs))) :src/lib.rs))))
+
+(fn test-names [stem ext]
+  [(.. stem "." ext) (.. :test_ stem "." ext) (.. stem :_test. ext)
+   (.. stem :.test. ext) (.. stem :.spec. ext) (.. stem :Tests. ext) (.. stem :Test. ext)])
+
+(fn find-test [root rel dir stem ext]
+  (let [ext (if (= :h ext) :c ext)
+        names (test-names stem ext)
+        dirs (if (= "." dir) [:tests :test :Tests]
+                 [:tests :test :Tests dir (.. dir :/__tests__)])]
+    (or (accumulate [found nil _ d (ipairs dirs) &until found]
+          (accumulate [hit nil _ n (ipairs names) &until hit]
+            (let [cand (.. d "/" n)]
+              (when (and (not= cand rel) (test-file? cand) (uv.fs_stat (.. root "/" cand)))
+                cand))))
+        (when (= :src/lib.rs rel)
+          (let [tdir (.. root :/tests)]
+            (when (uv.fs_stat tdir)
+              (accumulate [found nil name kind (vim.fs.dir tdir) &until found]
+                (when (and (= :file kind) (vim.endswith name :.rs))
+                  (.. :tests/ name)))))))))
 
 ;; Locate the companion test file for an implementation file, or vice versa, inside root.
 (fn M.companion [root rel]
-  (let [base (vim.fs.basename rel)
-        dir (vim.fs.dirname rel)
-        (stem ext) (base:match "^(.+)%.([^.]+)$")]
+  (let [(stem ext) (: (vim.fs.basename rel) :match "^(.+)%.([^.]+)$")]
     (when (and stem ext)
       (if (test-file? rel)
-          (let [clean (-> stem (: :gsub "^test_" "") (: :gsub "_test$" "")
-                          (: :gsub "%.test$" "") (: :gsub "%.spec$" "")
-                          (: :gsub "Tests?$" ""))
-                target (.. clean "." ext)
-                prefix (.. root "/")]
-            (accumulate [found nil _ path (ipairs (vim.fs.find target {:path root :type :file :limit 10})) &until found]
-              (when (vim.startswith path prefix)
-                (let [cand (path:sub (+ 1 (length prefix)))]
-                  (when (not (ignored-impl? cand)) cand)))))
-          (let [candidates [(.. :tests/ stem "." ext)
-                            (.. :test/ stem "." ext)
-                            (.. :tests/test_ stem "." ext)
-                            (.. :tests/ stem :_test. ext)
-                            (.. :tests/ stem :Tests. ext)
-                            (.. :tests/ stem :Test. ext)]]
-            (when (not= "." dir)
-              (each [_ c (ipairs [(.. dir "/" stem :.test. ext)
-                                  (.. dir "/" stem :.spec. ext)
-                                  (.. dir "/" stem :_test. ext)
-                                  (.. dir :/test_ stem "." ext)])]
-                (table.insert candidates c)))
-            (: (vim.iter candidates) :find #(not= nil (uv.fs_stat (.. root "/" $)))))))))
+          (find-impl root stem ext)
+          (find-test root rel (vim.fs.dirname rel) stem ext)))))
 
 ;; Load/reload full into win without clobbering unsaved manual edits; flashes changed lines.
 (fn show-in-window [win full path]
@@ -254,14 +279,14 @@
   (let [errs (lsp-errors buf path)]
     (if (< 0 (length errs)) errs (ts-errors buf path))))
 
-(fn inform-when-idle [workspace path text]
-  (let [note (.. "Live sync stopped your turn because " path
-                 " has errors:\n```\n" text
-                 "\n```\nUse your file tools to fix these errors immediately so the file compiles before making any other edits.")
-        deadline (+ (uv.now) 10000)]
+(fn inform-when-idle [workspace state seq path text]
+  (let [note (.. "Live sync found errors in " path
+                 ":\n```\n" text
+                 "\n```\nFix these errors immediately with write (for small files) or edit so the file compiles before making any other edits.")
+        deadline (+ (uv.now) 60000)]
     (fn try-send []
       (let [job (core.live_job workspace)]
-        (if (not job) nil
+        (if (or (not job) (not= seq state.last_seq) state.paused (not state.enabled)) nil
             (and (= :idle job.activity) (not (core.prompting job)))
             (core.paste workspace note true)
             (< (uv.now) deadline) (vim.defer_fn try-send 100))))
@@ -286,11 +311,12 @@
                          (core.key :pause) ")")))
         (do
           (M.refresh_winbar workspace)
-          (core.warn (.. "Live error in " path "; stopping agent and sending diagnostics"))
-          (inform-when-idle workspace path text)))))
+          (core.warn (.. "Live error in " path "; sending diagnostics to agent"))
+          (inform-when-idle workspace state seq path text)))))
 
 (fn jump-to-first-error [entries errs]
-  (let [line-num (tonumber (: (or (. errs 1) "") :match ":(%d+):"))]
+  (let [line-num (accumulate [found nil line (: (or (. errs 1) "") :gmatch "[^\r\n]+") &until found]
+                   (tonumber (or (line:match ":(%d+):") (line:match "%((%d+),%d+%):"))))]
     (when line-num
       (let [first (. entries 1)
             win (and first first.buf (vim.fn.bufwinid first.buf))]
@@ -306,12 +332,15 @@
                    (when (and buf (vim.api.nvim_buf_is_valid buf))
                      (vim.list_extend errs (M.collect_errors buf path))))
                  (when (and (= 0 (length errs)) cmd)
-                   (let [res (core.run [:env :LC_ALL=C :sh :-c cmd] workspace.path true)]
+                   (let [res (core.run [:env :-u :MAKELEVEL :LC_ALL=C :sh :-c cmd] workspace.path true)]
                      (when (not= 0 res.code)
-                       (let [raw (vim.trim (or (when (not= "" res.stderr) res.stderr) res.stdout))
-                             lines (vim.tbl_map core.clean (vim.split raw "\r?\n"))
+                       (let [parts (vim.tbl_filter #(not= "" $)
+                                                   [(vim.trim (or res.stdout "")) (vim.trim (or res.stderr ""))])
+                             lines (vim.tbl_filter #(not= "" (vim.trim $))
+                                                   (vim.tbl_map core.clean
+                                                                (vim.split (table.concat parts "\n") "\r?\n")))
                              head (vim.list_slice lines 1 (math.min 15 (length lines)))]
-                         (table.insert errs (.. cmd " failed:\n" (table.concat head "\n")))))))
+                         (table.insert errs (.. "Check failed:\n" (table.concat head "\n")))))))
                  (if (< 0 (length errs))
                      (do
                        (jump-to-first-error entries errs)
@@ -377,9 +406,6 @@
           (core.warn (.. "Switch to a task tab first (Enter in " (core.key :panel) ")"))
           nil))))
 
-(local skip-dirs {:.git true :.build true :.tasks true :lua true :node_modules true
-                  :target true :bin true :obj true :dist true})
-
 (fn find-pair [root]
   (fn scan [dir rel-prefix depth]
     (when (<= depth 4)
@@ -423,8 +449,9 @@
         (M.refresh_winbar workspace)
         (if state.enabled
             (do
-              (when (core.live_job workspace) (core.show workspace))
-              (M.ensure_layout workspace)
+              (when (and (= workspace (core.current)) (not (core.floating (vim.api.nvim_get_current_win))))
+                (when (core.live_job workspace) (core.show workspace))
+                (M.ensure_layout workspace))
               (core.info (.. "Live sync on for " (tasks.label workspace) " (" (core.key :pause) " pauses)")))
             (core.info (.. "Live sync off for " (tasks.label workspace))))))))
 

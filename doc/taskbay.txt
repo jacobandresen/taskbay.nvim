@@ -183,6 +183,20 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     elsewhere meanwhile are shown again, without your last change.
     At most 36 tasks are shown; plan one milestone when there are more.
 
+:TaskbayStart                                                  *:TaskbayStart*
+    Start or resume the current task file buffer or task tab directly without
+    opening the panel.
+
+:TaskbayFinish                                                *:TaskbayFinish*
+    Commit and merge (or open/update a PR for) the current task tab directly.
+
+:TaskbayContinue                                            *:TaskbayContinue*
+    Ask the current task tab's idle agent to continue.
+
+:TaskbayWaiting                                              *:TaskbayWaiting*
+    Jump to the next waiting, paused, or errored task (cycling away from the
+    current tab when another task also needs attention).
+
 :TaskbayDiff                                                    *:TaskbayDiff*
     Open the changed-files picker for the current task (or repository).
 
@@ -191,8 +205,8 @@ Ctrl-t toggles all/open issues, Ctrl-l loads more.
     failure, offers to ask the agent to fix it.
 
 :TaskbayDiagnostics                                      *:TaskbayDiagnostics*
-    Send the current buffer's diagnostics (or quickfix errors) to the live
-    agent.
+    Send the current buffer's diagnostics (or quickfix errors, or worktree
+    LSP ERROR diagnostics) to the live agent.
 
 :TaskbayLive                                                    *:TaskbayLive*
     Toggle live sync on the current task tab: shows the edited implementation

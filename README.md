@@ -46,9 +46,10 @@ Without `build = "make"`, or when that failed, Taskbay compiles itself at the ne
 | `Space a p` / `F6` | Start, show or hide the tab's agent (`Space a p` focuses it); outside task tabs it runs in the main checkout |
 
 Up to `max_agents` agents (3) run at once. Extra tasks are prepared; press `p`
-in the panel when a slot is free (`Tab` marks rows for batch `p`/`x`/`c`/`X`, `H` hides finished
-tasks, `C` prunes them, `t` runs `finish_check`, `w` jumps to a waiting agent, `o` opens a PR/issue
-URL). `Space a G` turns on GitHub: import picked issues or sync all (`I` / `S`) as local
+in the panel when a slot is free (`Tab` marks rows for batch `p`/`x`/`c`/`X`, `L` toggles live
+sync, `H` hides finished tasks, `C` prunes them, `t` runs `finish_check`, `w` jumps to a
+waiting/paused/errored agent, `o` opens a PR/issue URL; `:TaskbayStart`, `:TaskbayFinish`,
+`:TaskbayContinue`, and `:TaskbayWaiting` act directly without opening the panel). `Space a G` turns on GitHub: import picked issues or sync all (`I` / `S`) as local
 tasks without duplicates, and publish tasks as issues (`e`).
 Finishing merges your branch into the task's worktree first, so conflicts never reach
 your checkout (choosing to resolve them yourself opens the conflicting files in quickfix).
@@ -112,9 +113,7 @@ make                  # compile the plugin
 make test             # the offline suite, with stand-ins for pi and gh
 make test T=core      # one test file
 make coverage         # requires 100% line coverage
-make test-live-ollama   # on-demand :TaskbayLive suite against local Ollama (never runs in CI)
-make test-live-cube     # on-demand C + SDL2 spinning 3D cube visual test (never runs in CI)
-make test-live-projects # on-demand 10 from-scratch projects (T=--list; never runs in CI)
+make test-live        # on-demand local Ollama suite (T="--list | live | cube | <name>..."; never runs in CI)
 ```
 
 The on-demand Ollama suites require `pi`, `curl`, and a local `ollama` server, plus the optional

@@ -175,11 +175,11 @@
   (assert (= nil (choose "One line" #($.press :<Esc>))) "Escape answers nothing")
   (assert (= :Go (choose "Title\n\nFirst detail\nSecond detail\n"
                          (fn [menu]
-                           (assert (vim.deep_equal ["" "First detail" "Second detail" "" :Cancel :Go]
+                           (assert (vim.deep_equal ["" "First detail" "Second detail" "" "1. Cancel" "2. Go"]
                                                    menu.lines)
                                    (vim.inspect menu.lines))
                            (menu.go "First detail")
-                           (assert (= :Cancel (menu.current)) "The cursor stays on the choices")
+                           (assert (= "1. Cancel" (menu.current)) "The cursor stays on the choices")
                            (menu.go :Go)
                            (menu.press :<CR>))))))
 
