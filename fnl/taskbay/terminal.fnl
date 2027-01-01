@@ -204,19 +204,27 @@
 
 (local severities [:ERROR :WARN :INFO :HINT])
 
-(fn format-diagnostics [source]
+(fn format-diag [file d]
+  (: "%s:%d: [%s] %s" :format (vim.fn.fnamemodify file ":.")
+     (+ 1 d.lnum) (or (. severities d.severity) :DIAG) (core.clean d.message)))
+
+(fn workspace-errors [root]
+  (icollect [_ d (ipairs (vim.diagnostic.get nil {:severity vim.diagnostic.severity.ERROR}))]
+    (let [name (and (vim.api.nvim_buf_is_valid d.bufnr) (vim.api.nvim_buf_get_name d.bufnr))]
+      (when (and name (not= "" name) (case (pcall core.inside name root) (true true) true))
+        (format-diag name d)))))
+
+(fn format-diagnostics [source root]
   (let [buf-diags (vim.diagnostic.get source)
         file (vim.api.nvim_buf_get_name source)]
     (if (< 0 (length buf-diags))
-        (vim.tbl_map (fn [d]
-                       (: "%s:%d: [%s] %s" :format (vim.fn.fnamemodify file ":.")
-                          (+ 1 d.lnum) (or (. severities d.severity) :DIAG) (core.clean d.message)))
-                     buf-diags)
-        (icollect [_ item (ipairs (vim.fn.getqflist))]
-          (when (not= "" (vim.trim (or item.text "")))
-            (let [name (if (< 0 item.bufnr) (vim.fn.fnamemodify (vim.api.nvim_buf_get_name item.bufnr) ":.") "")]
-              (: "%s%s%s" :format name (if (< 0 item.lnum) (.. ":" item.lnum ": ") ": ")
-                 (core.clean item.text))))))))
+        (vim.tbl_map #(format-diag file $) buf-diags)
+        (let [qf (icollect [_ item (ipairs (vim.fn.getqflist))]
+                   (when (not= "" (vim.trim (or item.text "")))
+                     (let [name (if (< 0 item.bufnr) (vim.fn.fnamemodify (vim.api.nvim_buf_get_name item.bufnr) ":.") "")]
+                       (: "%s%s%s" :format name (if (< 0 item.lnum) (.. ":" item.lnum ": ") ": ")
+                          (core.clean item.text)))))]
+          (if (< 0 (length qf)) qf (workspace-errors root))))))
 
 (fn M.send_diagnostics []
   (let [workspace (core.current)
@@ -229,9 +237,10 @@
         (do
           (core.show workspace)
           (core.warn "The agent is asking a question in its terminal; answer it, then send again"))
-        (let [lines (format-diagnostics source)]
+        (let [root (if workspace workspace.path (terminal-directory))
+              lines (format-diagnostics source root)]
           (if (= 0 (length lines))
-              (core.info "No diagnostics in this buffer or quickfix list")
+              (core.info "No diagnostics in this worktree or quickfix list")
               (let [channel (if job job.channel (. vim.bo buf :channel))
                     text (.. "Diagnostics:\n```\n" (table.concat lines "\n") "\n```\n")]
                 (when (deliver channel text)

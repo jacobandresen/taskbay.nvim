@@ -64,10 +64,47 @@
 (fn base-command [opts]
   (vim.list_extend [opts.cmd] opts.args))
 
+(local core-skills [:taskbay-live :lean-coding :task-decompose :verify-and-fix])
+(local inline-skills [:lean-coding :verify-and-fix])
+(local language-skills
+  [[:c-sdl2 [:sdl2 :sdl_]]
+   [:c-lang ["%.c%f[%W]" "%.h%f[%W]" :gcc :c11 "posix c"]]
+   [:rust-cargo ["cargo%.toml" "%.rs%f[%W]" "%f[%w]rust%f[%W]" :cargo]]
+   [:dotnet-csharp ["%.csproj" "%.cs%f[%W]" :dotnet "%.net" "c#"]]
+   [:ts-webapp ["tsconfig%.json" "%.ts%f[%W]" :typescript "%f[%w]tsc%f[%W]"]]])
+
+(fn detect-languages [spec]
+  (let [text (.. (if (and spec.prompt_file (vim.uv.fs_stat spec.prompt_file))
+                     (: ((. (core) :read) spec.prompt_file) :lower)
+                     "")
+                 "\n"
+                 (if (and spec.cwd (vim.uv.fs_stat spec.cwd))
+                     (table.concat (icollect [name (vim.fs.dir spec.cwd)] (name:lower)) "\n")
+                     ""))]
+    (icollect [_ [skill patterns] (ipairs language-skills)]
+      (when (: (vim.iter patterns) :any #(not= nil (text:find $)))
+        skill))))
+
+;; Load only core workflow skills plus matching language skills to keep small-model context lean,
+;; and append the active editing/language SKILL.md files to the system prompt so smaller models
+;; follow them immediately without spending a turn reading skill files.
+(fn skill-args [spec]
+  (let [base (.. M.dir :/skills)
+        langs (detect-languages spec)]
+    (if (= 0 (length langs))
+        [:--skill base]
+        (let [args []]
+          (each [_ name (ipairs (vim.list_extend (vim.deepcopy core-skills) langs))]
+            (vim.list_extend args [:--skill (.. base "/" name)]))
+          (each [_ name (ipairs (vim.list_extend (vim.deepcopy inline-skills) langs))]
+            (vim.list_extend args [:--append-system-prompt (.. base "/" name :/SKILL.md)]))
+          args))))
+
 (fn M.command [spec]
   (let [opts (options)
         argv (base-command opts)]
-    (vim.list_extend argv [:--extension (.. M.dir :/extension.ts) :--skill (.. M.dir :/skills)])
+    (vim.list_extend argv [:--extension (.. M.dir :/extension.ts)])
+    (vim.list_extend argv (skill-args spec))
     (when opts.provider (vim.list_extend argv [:--provider opts.provider]))
     (when opts.model (vim.list_extend argv [:--model opts.model]))
     (vim.list_extend argv

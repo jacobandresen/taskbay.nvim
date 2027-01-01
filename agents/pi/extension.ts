@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 interface LiveControl {
@@ -132,9 +132,9 @@ export default function (pi: ExtensionAPI) {
     label: "Atomic Edit",
     executionMode: "sequential",
     description:
-      "Apply edits to one or more files atomically as a single feature step. " +
-      "Validates all edits in memory before writing any file, then commits all files together so the codebase stays compiling.",
-    promptSnippet: "atomic_edit(feature, files) - save a multi-file feature change atomically so code always compiles",
+      "Apply edits to two or more files atomically ONLY when a breaking signature change requires updating multiple files simultaneously. " +
+      "Prefer normal write/edit for single or additive files.",
+    promptSnippet: "atomic_edit(feature, files) - only for breaking multi-file signature changes; prefer write/edit for single files",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -200,6 +200,9 @@ export default function (pi: ExtensionAPI) {
           }
           next = prev;
           for (const edit of spec.edits) {
+            if (!edit || typeof edit.oldText !== "string" || edit.oldText === "" || typeof edit.newText !== "string") {
+              return { isError: true, content: [{ type: "text", text: `Invalid edit entry for ${spec.path}` }] };
+            }
             const first = next.indexOf(edit.oldText);
             if (first === -1) {
               return { isError: true, content: [{ type: "text", text: `oldText not found in ${spec.path}` }] };
@@ -289,9 +292,46 @@ export default function (pi: ExtensionAPI) {
     publish(ctx);
   });
 
-  // Pause before executing the next tool if the user paused the agent for manual edits.
-  pi.on("tool_call", async () => {
+  // Pause before executing the next tool if the user paused the agent for manual edits,
+  // and keep write/edit inside the task worktree (catches path typos and escapes).
+  pi.on("tool_call", async (event, ctx) => {
     await waitWhilePaused();
+    const input = event.input as Record<string, unknown> | undefined;
+    if ((event.toolName === "write" || event.toolName === "edit") && typeof input?.path === "string") {
+      const root = resolve(ctx.cwd);
+      const full = resolve(root, input.path);
+      const rel = relative(root, full);
+      if (rel === "" || rel.startsWith("..") || rel.startsWith("/")) {
+        const parent = dirname(root);
+        const rootName = basename(root);
+        const prefix = rootName.slice(0, 2);
+        if (input.path.startsWith("/") && full.startsWith(`${parent}/`) && prefix.length === 2) {
+          const rest = full.slice(parent.length + 1);
+          const slash = rest.indexOf("/");
+          const sib = slash > 0 ? rest.slice(0, slash) : "";
+          const tail = slash > 0 ? rest.slice(slash + 1) : "";
+          if (sib.startsWith(prefix) && tail !== "") {
+            input.path = tail;
+            return;
+          }
+        }
+        return {
+          block: true,
+          reason: `Path escapes worktree: ${input.path}. Use a worktree-relative path (e.g. "Makefile" or "src/file").`,
+        };
+      }
+      if (event.toolName === "write" && basename(full) === "Makefile" && typeof input.content === "string") {
+        input.content = input.content.replace(/^([A-Za-z0-9_.-]+:)\t/gm, "$1\n\t");
+      }
+    }
+    if (event.toolName === "bash" && typeof input?.command === "string") {
+      if (/\bfind\s+\/(?:$|[\s'"]|(?:opt|usr|home|var|etc)\b)/.test(input.command)) {
+        return {
+          block: true,
+          reason: "Do not run `find` across system directories; search inside the current worktree (`find .` or `ls`).",
+        };
+      }
+    }
   });
 
   function extractEditedPaths(toolName: string, input: Record<string, unknown> | undefined): { paths: string[]; feature?: string } | undefined {
@@ -330,7 +370,6 @@ export default function (pi: ExtensionAPI) {
     while (!shuttingDown) {
       const check = readCheck();
       if (check && check.seq === editSeq && !check.ok) {
-        ctx.abort();
         const details = check.errors ? `\n${check.errors}` : "";
         return {
           isError: true,
@@ -338,7 +377,7 @@ export default function (pi: ExtensionAPI) {
             ...(event.content ?? []),
             {
               type: "text",
-              text: `\n\n[Taskbay Live] Errors detected in ${edited.paths.join(", ")}:${details}\nUse your file tools to fix these errors immediately so the file compiles before making any other edits.`,
+              text: `\n\n[Taskbay Live] Errors detected in ${edited.paths.join(", ")}:${details}\nFix these errors immediately with write (for small files) or edit so the file compiles before making any other edits.`,
             },
           ],
         };

@@ -58,7 +58,7 @@
     (local job (T.start ws))
     (local prompt-path (accumulate [found nil _ arg (ipairs job.argv)]
                          (if (= "@" (arg:sub 1 1)) (arg:sub 2) found)))
-    (assert (T.has (core.read prompt-path) "use atomic_edit when a change must update multiple files together"))
+    (assert (T.has (core.read prompt-path) "atomic_edit"))
     (core.show ws)
     (local agent-win (vim.api.nvim_get_current_win))
     (assert (T.has (. vim.wo agent-win :winbar) "● Live") (. vim.wo agent-win :winbar))
@@ -333,6 +333,8 @@
     (vim.api.nvim_buf_call app-buf #(vim.cmd "silent edit!"))
     ;; UX: panel shows paused count in header, "p resume" in footer, w jumps to paused, and p resumes it.
     (local ui (require :taskbay.ui))
+    (assert (T.has (ui.statusline) "| paused") (ui.statusline))
+    (assert (T.has (ui.tabline) "paused") (ui.tabline))
     (vim.cmd.tabfirst)
     (assert (T.has (ui.tabline) "%#TaskbayTabWaiting#") "Paused task tab must highlight in tabline")
     (ui.dashboard ws.id)
@@ -344,8 +346,18 @@
     (assert (vim.wait 3000 #(= ws (core.current)) 10) "w in panel must jump to paused task")
     (ui.dashboard ws.id)
     (assert (vim.wait 3000 #(T.has (table.concat (vim.api.nvim_buf_get_lines 0 0 -1 false) "\n") :paused) 10))
+    (assert (T.has (table.concat (vim.api.nvim_buf_get_lines 0 0 -1 false) "\n") "● live")
+            "Panel row must show inline live badge when Live is enabled")
     (vim.fn.feedkeys :p :xt)
     (assert (vim.wait 3000 #(= false (live.paused ws)) 10) "p in panel must resume a paused task")
+    ;; L in the panel toggles Live sync on the selected task while keeping the panel open.
+    (ui.dashboard ws.id)
+    (assert (vim.wait 3000 #(T.has (table.concat (vim.api.nvim_buf_get_lines 0 0 -1 false) "\n") "● live") 10))
+    (vim.fn.feedkeys :L :xt)
+    (assert (vim.wait 3000 #(= false (live.active ws)) 10) "L in panel must toggle Live off")
+    (vim.fn.feedkeys :L :xt)
+    (assert (vim.wait 3000 #(= true (live.active ws)) 10) "L in panel must toggle Live back on")
+    (vim.fn.feedkeys :q :xt)
     ;; Turning Live ON while already viewing app.lua opens its companion test split immediately.
     (vim.cmd :TaskbayLive) ; turn off
     (vim.api.nvim_win_close test-win true)
@@ -404,6 +416,104 @@
     (core.show ws)
     (assert (= 3 (length (vim.api.nvim_tabpage_list_wins 0)))
             "core.show with Live enabled must auto-open impl + companion test split on a blank tab")
+    (T.await #(core.delete ws))))
+
+(T.case "live preserves stdout+stderr on check_cmd, resets sequence on restart, and discovers multi-language companions"
+  (fn []
+    (local task (tasks.create repo "Multi-lang live task" "- [ ] Edit code"))
+    (local ws (T.await #(core.prepare repo task :HEAD true)))
+    (T.write (.. ws.path :/check.sh)
+             ["printf 'src/app.ts(2,1): error TS2322\\n\\nMAKELEVEL=%s\\n' \"${MAKELEVEL:-unset}\""
+              "echo 'make: *** [Makefile:4: check] Error 2' >&2"
+              "exit 1"])
+    (let [cfg vim.g.taskbay]
+      (set cfg.live {:enabled true :delay_ms 50 :check_debounce_ms 30 :check_cmd "sh check.sh"})
+      (set vim.g.taskbay cfg))
+    (core.open ws)
+    (local job (T.start ws))
+    ;; check_wait_ms allows slower toolchains (dotnet/cargo) to finish before extension gives up.
+    (assert (<= 15000 (or (. (read-json (state-file ws :live.json)) :check_wait_ms) 0))
+            "check_wait_ms should be at least 15000 ms for compiled toolchains")
+    ;; check_cmd failure includes BOTH stdout (tsc/dotnet) and stderr (make), unsets MAKELEVEL,
+    ;; strips blank lines, and jumps to (line,col): errors.
+    (local restore-paste (T.stub core :paste #true))
+    (live.on_edit ws :app.lua 5)
+    (assert (vim.wait 2000 #(let [chk (read-json (state-file ws :live-check.json))]
+                              (and chk (= 5 chk.seq) (= false chk.ok))) 10))
+    (local combined-err (. (read-json (state-file ws :live-check.json)) :errors))
+    (assert (T.has combined-err "TS2322") (.. "stdout compiler error must be preserved: " (tostring combined-err)))
+    (assert (T.has combined-err "MAKELEVEL=unset") (.. "MAKELEVEL must be unset: " (tostring combined-err)))
+    (assert (not (T.has combined-err "\n\n")) (.. "Blank lines must be stripped: " (tostring combined-err)))
+    (assert (T.has combined-err "Makefile:4") (.. "stderr make error must be preserved: " (tostring combined-err)))
+    (local app-win (vim.fn.bufwinid (core.find_buffer (.. ws.path :/app.lua))))
+    (assert (= 2 (. (vim.api.nvim_win_get_cursor app-win) 1))
+            "Code window must jump to line from (line,col): diagnostics (tsc/dotnet)")
+    (restore-paste)
+    ;; When the agent stays working and fixes the error with a new edit (seq+1), inform-when-idle
+    ;; cancels without pasting a duplicate error prompt once the agent settles.
+    (var dup-pasted nil)
+    (local restore-dup (T.stub core :paste (fn [_ text] (set dup-pasted text) true)))
+    (set job.activity :working)
+    (live.on_edit ws :app.lua 6)
+    (assert (vim.wait 2000 #(let [chk (read-json (state-file ws :live-check.json))]
+                              (and chk (= 6 chk.seq) (= false chk.ok))) 10))
+    (let [cfg vim.g.taskbay]
+      (set cfg.live {:enabled true :delay_ms 50 :check_debounce_ms 30 :check_cmd "true"})
+      (set vim.g.taskbay cfg))
+    (live.on_edit ws :app.lua 7)
+    (assert (vim.wait 2000 #(let [chk (read-json (state-file ws :live-check.json))]
+                              (and chk (= 7 chk.seq) (= true chk.ok))) 10))
+    (set job.activity :idle)
+    (vim.wait 250 #(not= nil dup-pasted) 25)
+    (assert (= nil dup-pasted) (.. "inform-when-idle must cancel when superseded by newer edit: " (tostring dup-pasted)))
+    (restore-dup)
+    ;; Stopping and resuming/restarting resets last_seq and removes stale live-check.json so seq=1 works.
+    (let [cfg vim.g.taskbay]
+      (set cfg.live {:enabled true :delay_ms 50 :check_debounce_ms 30 :check_cmd "true"})
+      (set vim.g.taskbay cfg))
+    (T.await #(core.stop_wait ws job))
+    (T.start ws)
+    (assert (= nil (vim.uv.fs_stat (state-file ws :live-check.json)))
+            "New agent run must clear stale live-check.json")
+    (live.on_edit ws :app.lua 1)
+    (assert (vim.wait 2000 #(let [chk (read-json (state-file ws :live-check.json))]
+                              (and chk (= 1 chk.seq) (= true chk.ok))) 10)
+            "seq=1 after agent restart/resume must not be dropped as stale")
+    ;; Multi-language companion discovery:
+    ;; 1. C header -> companion test .c
+    (vim.fn.mkdir (.. ws.path :/include) :p)
+    (vim.fn.mkdir (.. ws.path :/src) :p)
+    (vim.fn.mkdir (.. ws.path :/tests) :p)
+    (T.write (.. ws.path :/include/kv.h) ["int kv_get(void);"])
+    (T.write (.. ws.path :/src/kv.c) ["#include \"kv.h\""])
+    (T.write (.. ws.path :/tests/test_kv.c) ["int main(void) { return 0; }"])
+    (assert (= "tests/test_kv.c" (live.companion ws.path "include/kv.h"))
+            (tostring (live.companion ws.path "include/kv.h")))
+    ;; 2. Rust src/lib.rs <-> single tests/*_test.rs even with different stem
+    (T.write (.. ws.path :/src/lib.rs) ["pub fn eval() -> i64 { 0 }"])
+    (T.write (.. ws.path :/tests/eval_test.rs) ["#[test] fn t() {}"])
+    (assert (= "tests/eval_test.rs" (live.companion ws.path "src/lib.rs"))
+            (tostring (live.companion ws.path "src/lib.rs")))
+    (assert (= "src/lib.rs" (live.companion ws.path "tests/eval_test.rs"))
+            (tostring (live.companion ws.path "tests/eval_test.rs")))
+    ;; 3. .NET C# PascalCase Tests/ directory + ignoring obj/ generated files
+    (vim.fn.mkdir (.. ws.path :/Tests) :p)
+    (vim.fn.mkdir (.. ws.path :/obj) :p)
+    (T.write (.. ws.path :/obj/Board.cs) ["// generated"])
+    (T.write (.. ws.path :/src/Board.cs) ["namespace App; class Board {}"])
+    (T.write (.. ws.path :/Tests/BoardTests.cs) ["namespace App; class BoardTests {}"])
+    (assert (= "Tests/BoardTests.cs" (live.companion ws.path "src/Board.cs"))
+            (tostring (live.companion ws.path "src/Board.cs")))
+    (assert (= "src/Board.cs" (live.companion ws.path "Tests/BoardTests.cs"))
+            (tostring (live.companion ws.path "Tests/BoardTests.cs")))
+    ;; 4. TypeScript __tests__/ and tests/*.test.ts
+    (vim.fn.mkdir (.. ws.path :/src/__tests__) :p)
+    (T.write (.. ws.path :/src/clock.ts) ["export const x = 1;"])
+    (T.write (.. ws.path :/src/__tests__/clock.test.ts) ["export {};"])
+    (assert (= "src/__tests__/clock.test.ts" (live.companion ws.path "src/clock.ts"))
+            (tostring (live.companion ws.path "src/clock.ts")))
+    (assert (= "src/clock.ts" (live.companion ws.path "src/__tests__/clock.test.ts"))
+            (tostring (live.companion ws.path "src/__tests__/clock.test.ts")))
     (T.await #(core.delete ws))))
 
 (T.done "taskbay live: follow, flash, LSP/Treesitter/compile guard, and pause/resume")

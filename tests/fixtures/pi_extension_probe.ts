@@ -69,7 +69,7 @@ export default function (pi: ExtensionAPI) {
     assert.equal(okRes, undefined);
     assert.equal(snapshot().last_edit.path, "app.ts");
     assert.equal(snapshot().last_edit.seq, 1);
-    // 3. When Neovim reports an LSP/compile error for seq 2, tool_result aborts and returns error content.
+    // 3. When Neovim reports an LSP/compile error for seq 2, tool_result returns error content without aborting the turn.
     let aborted = 0;
     const abortCtx = { ...ctx, abort() { aborted++; } };
     writeFileSync(checkFile, JSON.stringify({ seq: 2, ok: false, errors: "app.ts:1: [ERROR] bad syntax" }));
@@ -77,7 +77,7 @@ export default function (pi: ExtensionAPI) {
       { type: "tool_result", toolCallId: "t2", toolName: "write", input: { path: "app.ts" }, content: [{ type: "text", text: "wrote" }] },
       abortCtx,
     )) as { isError?: boolean; content?: Array<{ text?: string }> };
-    assert.equal(aborted, 1, "Live error must abort the agent turn");
+    assert.equal(aborted, 0, "Live error returns directly to the tool loop without aborting the turn");
     assert.equal(errRes?.isError, true);
     assert(errRes?.content?.some((c) => c.text?.includes("bad syntax")), "Error details must be returned to the agent");
     // 4. tool_call holds while paused and resumes when paused clears.
@@ -87,6 +87,57 @@ export default function (pi: ExtensionAPI) {
     await invoke("tool_call", { type: "tool_call", toolCallId: "t3", toolName: "edit", input: { path: "app.ts" } });
     assert(Date.now() - pStart >= 50, "tool_call must hold while paused");
     writeFileSync(controlFile, JSON.stringify({ enabled: false, paused: false, delay_ms: 0 }));
+    // 4b. tool_call blocks write/edit paths escaping the task worktree.
+    const blocked = (await invoke("tool_call", {
+      type: "tool_call",
+      toolCallId: "t3b",
+      toolName: "write",
+      input: { path: "../escaped.ts" },
+    })) as { block?: boolean; reason?: string } | undefined;
+    assert.equal(blocked?.block, true, "write escaping worktree must be blocked");
+    assert(blocked?.reason?.includes("worktree"), "block reason must mention worktree");
+    const allowed = await invoke("tool_call", {
+      type: "tool_call",
+      toolCallId: "t3c",
+      toolName: "write",
+      input: { path: "src/ok.ts" },
+    });
+    assert.equal(allowed, undefined, "worktree-relative write must be allowed");
+    // 4b2. tool_call rewrites a typo'd absolute sibling-worktree path to its relative path in place.
+    const typoInput = { path: `${ctx.cwd}-typo/src/fixed.ts` };
+    const rewritten = await invoke("tool_call", {
+      type: "tool_call",
+      toolCallId: "t3c2",
+      toolName: "write",
+      input: typoInput,
+    });
+    assert.equal(rewritten, undefined, "typo'd worktree slug should be rewritten, not blocked");
+    assert.equal(typoInput.path, "src/fixed.ts", "typo'd worktree path must be normalized to relative path");
+    // 4c. tool_call blocks whole-filesystem `find /...` scans in bash.
+    const blockedFind = (await invoke("tool_call", {
+      type: "tool_call",
+      toolCallId: "t3d",
+      toolName: "bash",
+      input: { command: "find / -name foo.h 2>/dev/null" },
+    })) as { block?: boolean; reason?: string } | undefined;
+    assert.equal(blockedFind?.block, true, "bash find / must be blocked");
+    const allowedFind = await invoke("tool_call", {
+      type: "tool_call",
+      toolCallId: "t3e",
+      toolName: "bash",
+      input: { command: "find . -name foo.h" },
+    });
+    assert.equal(allowedFind, undefined, "worktree-relative find . must be allowed");
+    // 4d. tool_call normalizes inline `target:\tcmd` in Makefile writes to `target:\n\tcmd` in place.
+    const makeInput = { path: "Makefile", content: "clean:\trm -f app\n" };
+    const normMake = await invoke("tool_call", {
+      type: "tool_call",
+      toolCallId: "t3f",
+      toolName: "write",
+      input: makeInput,
+    });
+    assert.equal(normMake, undefined, "inline target:\\tcmd in Makefile should be normalized, not blocked");
+    assert.equal(makeInput.content, "clean:\n\trm -f app\n", "inline target:\\tcmd must be split onto a TAB-indented recipe line");
 
     // 5. atomic_edit commits multiple files together and leaves all files untouched if any edit fails.
     const atomic = tools.get("atomic_edit");
@@ -109,6 +160,12 @@ export default function (pi: ExtensionAPI) {
       files: [{ path: "../outside.ts", content: "nope" }],
     }, undefined, undefined, ctx);
     assert.equal(escRes.isError, true, "Path escaping worktree must be rejected");
+    // Empty oldText must be rejected cleanly.
+    const emptyRes = await atomic.execute("ae2b", {
+      feature: "empty",
+      files: [{ path: "a.ts", edits: [{ oldText: "", newText: "x" }] }],
+    }, undefined, undefined, ctx);
+    assert.equal(emptyRes.isError, true, "Empty oldText must be rejected");
     // Valid multi-file atomic edit updates both files together.
     const goodRes = await atomic.execute("ae3", {
       feature: "rename foo to bar",

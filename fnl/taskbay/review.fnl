@@ -95,13 +95,14 @@
               :<C-r> #(M.review workspace scope)}]
     (when workspace
       (set keys.m #(core.task #(core.finish workspace)))
+      (set keys.t #(core.task #(core.check workspace)))
       (set keys.s #(review-note $ workspace)))
     (picker.open {:title (: " %s (%d)%s " :format (. scope-names scope) (length rows)
                             (if workspace (.. " · " (tasks.label workspace)) ""))
                   :footer " Enter open  / search  q close "
                   :hints (if workspace
                              (.. (if (= :working scope) " C-g all since base" " C-g working")
-                                 "  C-r refresh  s comment  m finish ")
+                                 "  C-r refresh  s comment  t check  m finish ")
                              " C-g working/base  C-r refresh ")
                   :items rows
                   :format format-row

@@ -60,6 +60,7 @@
       (health.error (.. "State directory is not writable: " settings.state_dir)))
   (when settings.finish_check (health.info (.. "finish_check: " settings.finish_check)))
   (when settings.worktree_setup (health.info (.. "worktree_setup: " settings.worktree_setup)))
+  (when settings.live.check_cmd (health.info (.. "live.check_cmd: " settings.live.check_cmd)))
   (case (pcall #(let [agent (core.agent)] (agent.check)))
     true (health.ok (.. "Agent is available: " (. (core.agent) :title)))
     (_ problem) (health.error (core.plain_error problem)))
